@@ -6,7 +6,7 @@ import jax
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
 import jaxnasium as jym
-from jaxnasium.algorithms.architectures import CNN, SimBa
+from jaxnasium.algorithms.architectures import AdaptiveCNN, SimBa
 from jaxnasium.algorithms.core import (
     POLICY_HEAD_WEIGHT_INIT,
     VALUE_HEAD_WEIGHT_INIT,
@@ -22,12 +22,7 @@ from jaxnasium.algorithms.types import Network, OutSizedNetwork
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_ARCHITECTURE_2D = CNN.with_params(
-    out_channels=(32, 64, 64),
-    kernel_sizes=(3, 3, 3),
-    strides=(1, 1, 1),
-    padding=(1, 1, 1),
-)
+_DEFAULT_ARCHITECTURE_2D = AdaptiveCNN.with_params()
 
 
 """

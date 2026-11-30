@@ -1,7 +1,7 @@
 import equinox
 
 from .bronet import BroNet as BroNet
-from .cnn import CNN as CNN
+from .cnn import CNN as CNN, AdaptiveCNN as AdaptiveCNN
 from .mlp import MLP as MLP
 from .simba import SimBa as SimBa
 

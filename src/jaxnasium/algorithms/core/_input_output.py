@@ -13,7 +13,7 @@ from jaxtyping import Array, PRNGKeyArray, PyTree
 
 import jaxnasium as jym
 
-from ..architectures import CNN, Identity
+from ..architectures import AdaptiveCNN, Identity
 from ..types import (
     ContinuousSpaceLike,
     DiscreteSpaceLike,
@@ -166,12 +166,7 @@ class PyTreeObsSpaceNetwork(eqx.Module):
         *,
         key: PRNGKeyArray,
         architecture_1d: Callable[..., Network] = Identity,
-        architecture_2d: Callable[..., Network] = CNN.with_params(
-            out_channels=(32, 64, 64),
-            kernel_sizes=(3, 3, 2),
-            strides=(1, 1, 1),
-            padding=(0, 0, 0),
-        ),
+        architecture_2d: Callable[..., Network] = AdaptiveCNN.with_params(),
     ):
         def create_obs_processor(key: PRNGKeyArray, obs_space: SpaceLike):
             if obs_space.shape == () or len(obs_space.shape) == 1:
@@ -291,12 +286,7 @@ class PyTreeObsSpaceNetwork(eqx.Module):
         cls,
         *,
         architecture_1d: Callable[..., Network] = Identity,
-        architecture_2d: Callable[..., Network] = CNN.with_params(
-            out_channels=(32, 64, 64),
-            kernel_sizes=(3, 3, 2),
-            strides=(1, 1, 1),
-            padding=(0, 0, 0),
-        ),
+        architecture_2d: Callable[..., Network] = AdaptiveCNN.with_params(),
     ) -> Callable[..., Self]:
         return eqx.Partial(
             cls,
