@@ -83,7 +83,7 @@ OUTPUT_DIR = Path("results/sweep")
 KEY = jax.random.key(0)
 SEARCH_KEY = jax.random.PRNGKey(1)
 
-DEFAULTS = {"total_timesteps": 1_000_000, "num_envs": 8, "log_function": None}
+DEFAULTS = {"total_timesteps": 1_000_000, "num_envs": 8, "callbacks": ()}
 
 
 def main():
@@ -195,6 +195,10 @@ returns = evaluation(learning_rate_start=3e-4)  # shape (10, num_evaluations)
 
 Any keyword arguments given to the call that aren't `seed`, `env` or `algorithm` are treated
 as algorithm hyperparameters, which is what lets a sweep drive it directly.
+
+With a `save_path`, `evaluate_interval=0.1` also evaluates the agent every 10% of training
+(saved as `interval_results.npz`), and `save_agent=True` saves the trained agent of every seed.
+`full_parameters.json` records the compile and run durations, the device, library versions and git commit.
 
 ::: jaxnasium.eval.AlgorithmEvaluation
     options:

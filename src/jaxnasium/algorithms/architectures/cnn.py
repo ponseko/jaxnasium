@@ -1,4 +1,5 @@
 import logging
+import math
 from collections.abc import Callable, Sequence
 from typing import Literal, Self
 
@@ -110,6 +111,115 @@ class CNN(eqx.Module):
             "kernel_sizes": kernel_sizes,
             "strides": strides,
             "padding": padding,
+            "activation": activation,
+        }
+        if channels_axis is not None:
+            kwargs["channels_axis"] = channels_axis
+        return eqx.Partial(cls, **kwargs)
+
+
+# Keeping this off the module as plain non-filtered operations cannot deal with them
+_MAX_POOL = eqx.nn.MaxPool2d(3, stride=2, padding=1)
+
+
+class AdaptiveCNN(eqx.Module):
+    """A size-adaptive CNN.
+
+    - Uses 3x3 'same' convs to not shrink tiny grids to zero.
+    - When the first res (HxW) > `max_cells_full_res`, the first layer starts at half resolution, with a stride 2 first conv.
+    - While HxW > `max_out_cells`, after each conv, we apply a MaxPool2d (3x3, stride 2) to reduce the grid size.
+    - A final 1x1 conv picks the channel count so the flattened output stays near `max_out_features`,
+    regardless of grid size (fewer channels for large maps, more for tiny ones).
+    """
+
+    layers: list[eqx.nn.Conv2d]
+    channels_axis: Literal["first", "last"] = eqx.field(static=True)
+    activation: Callable = eqx.field(static=True)
+    out_features: int = eqx.field(static=True)
+    _num_pooled: int = eqx.field(static=True)
+
+    def __init__(
+        self,
+        input_shape: tuple[int, int, int],
+        *,
+        key: PRNGKeyArray,
+        channels: Sequence[int] = (32, 64, 64),
+        max_out_cells: int = 400,
+        max_out_features: int = 4096,
+        max_cells_full_res: int = 1024,
+        channels_axis: Literal["first", "last"] = "first",
+        activation: Callable = jax.nn.relu,
+    ):
+        self.channels_axis, self.activation = channels_axis, activation
+        if self.channels_axis == "first":
+            c, h, w = input_shape
+        elif self.channels_axis == "last":
+            h, w, c = input_shape
+        else:
+            raise ValueError(f"Invalid channels axis: {self.channels_axis}")
+
+        first_stride = 2 if h * w > max_cells_full_res else 1
+        h, w = math.ceil(h / first_stride), math.ceil(w / first_stride)
+        self._num_pooled = 0
+        while h * w > max_out_cells:
+            h, w = math.ceil(h / 2), math.ceil(w / 2)
+            self._num_pooled += 1
+
+        # We add extra conv layers if the image requires more pooling stages
+        # than the number of channels provided (i.e. when images are large or max_out_cells is small)
+        n_stages = max(len(channels), self._num_pooled)
+        last_channel = channels[-1]
+        if n_stages > len(channels):
+            logger.info(
+                f"Adding {n_stages - len(channels)} extra channels to match pooling stages"
+            )
+            channels = list(channels) + [last_channel] * (n_stages - len(channels))
+
+        keys = jax.random.split(key, n_stages + 1)
+        self.layers, in_channels = [], c
+        for i, out_channels in enumerate(channels):
+            stride = first_stride if i == 0 else 1
+            self.layers.append(
+                eqx.nn.Conv2d(
+                    in_channels,
+                    out_channels,
+                    3,
+                    stride=stride,
+                    padding=1,
+                    key=keys[i],
+                )
+            )
+            in_channels = out_channels
+
+        final_channels = min(max_out_features // (h * w), in_channels)
+        self.layers.append(eqx.nn.Conv2d(in_channels, final_channels, 1, key=keys[-1]))
+        self.out_features = final_channels * h * w  # flattened output size
+
+    def __call__(self, x, *, key: PRNGKeyArray | None = None):
+        if self.channels_axis == "last":
+            x = jnp.moveaxis(x, -1, 0)
+        for i, layer in enumerate(self.layers):
+            x = self.activation(layer(x))
+            if i < self._num_pooled:
+                x = _MAX_POOL(x)
+        return jnp.reshape(x, -1)
+
+    @classmethod
+    def with_params(
+        cls,
+        *,
+        channels: Sequence[int] = (32, 64, 64),
+        max_out_cells: int = 400,
+        max_out_features: int = 4096,
+        max_cells_full_res: int = 1024,
+        channels_axis: Literal["first", "last"] | None = None,
+        activation: Callable = jax.nn.relu,
+    ) -> Callable[..., Self]:
+        kwargs = {
+            "channels": channels,
+            "max_out_cells": max_out_cells,
+            "max_out_features": max_out_features,
+            "max_cells_full_res": max_cells_full_res,
             "activation": activation,
         }
         if channels_axis is not None:
