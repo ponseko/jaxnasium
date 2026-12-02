@@ -5,7 +5,7 @@
 Jaxnasium is not an environment suite, and not a framework that locks you in. Rather, it is your one-stop shop for your JAX RL code: a single environment API that existing suites are wrapped into, a set of general algorithms you can either import or copy into your project, and the
 tooling to train, evaluate and sweep them.
 
-1. 🕹️ **One environment API.** Import environments from Gymnax, Jumanji, Brax, Crax, Pgx, JaxMARL, xMinigrid, Navix, Playground, PopJym, or Craftax through `jym.make(...)`, automatically wrapped to a common standard.
+1. 🕹️ **One environment API.** Import environments from Gymnax, Jumanji, Brax, Crax, Pgx, JaxMARL, xMinigrid, Navix, Playground, PopJym, or Craftax through `jym.make(...)`, automatically wrapped to a common standard. [Check here](https://ponseko.github.io/jaxnasium/api/Available-Environments/) for the full list of suites.
 2. 🤖 **Readable cross-suite algorithms.** Various algorithms that can operate on any of those environments in near-single-file philosophy, built in [Equinox](https://github.com/patrick-kidger/equinox) with a familiar [Stable-Baselines](https://github.com/DLR-RM/stable-baselines3)-like API and end-to-end JIT training in the spirit of [PureJaxRL](https://github.com/luchris429/purejaxrl).
 3. 👥 **Multi-agent for free.** Single-agent algorithm code transparently upgrades to multi-agent environments through PyTrees and function transformations.
 4. 📊 **Sweeps and evaluation.** Grid, random, Sobol and one-at-a-time searches over many seeds, locally or across a Slurm job array.
@@ -14,7 +14,7 @@ tooling to train, evaluate and sweep them.
 ## Installation
 
 ```bash
-pip install "jaxnasium[algs]"   # [algs] pulls in optax + distrax, needed for jaxnasium.algorithms
+pip install "jaxnasium[algs]"   # [algs] pulls in optax, distrax + jaxon, needed for jaxnasium.algorithms
 ```
 
 Third-party environment suites are _not_ dependencies; install the ones you want to use
@@ -56,17 +56,12 @@ env = jym.FlattenObservationWrapper(env)
 
 algorithm = PPO(**some_good_hyperparameters)
 agent, metrics = algorithm.train(jax.random.PRNGKey(0), env)
-
-# > Using an environment from Gymnax via gymnax.make(Breakout-MinAtar).
-# > Wrapping Gymnax environment with GymnaxWrapper
-# >  Control this behavior by passing wrappers=[...] to jym.make
-# > Wrapping environment in VecEnvWrapper
-# > ... training results
 ```
 
 By default `make` applies the adapter wrapper for the environment's library and a
 [`LogWrapper`](api/Wrappers.md) for episode statistics; the algorithms add a
-`VecEnvWrapper` themselves when training.
+`VecEnvWrapper` themselves when training. Pass `wrappers=[...]` to control this, where `...`
+fills in the defaults: `jym.make("Breakout-MinAtar", wrappers=[..., jym.FlattenObservationWrapper])`.
 
 !!! info
 For convenience, Jaxnasium bundles the 5 [classic-control environments](https://gymnasium.farama.org/environments/classic_control/), which need no external dependencies.
@@ -105,6 +100,20 @@ agent.save("ppo_agent.eqx")                         # checkpoint, trainer includ
 Networks are configurable without touching the algorithm, observation and action spaces may
 be arbitrary PyTrees of spaces, and observation/reward normalization is built in and
 checkpointed with the agent. See [Algorithms](algorithms/Algorithms.md) for the details.
+
+By default, training prints the episode returns every 5% of training. `callbacks` hooks any
+function into the training loop, e.g. for logging or checkpointing (`...` keeps the defaults,
+`callbacks=()` trains silently):
+
+```python
+from jaxnasium.algorithms.core import Callback
+
+def my_callback(key, runner_state, metrics, iteration, num_iterations): ...
+
+PPO(callbacks=(..., Callback(my_callback, interval=0.1)))  # every 10% of training
+```
+
+See [Logging](algorithms/core/Logging.md) and [Checkpointing](algorithms/core/Checkpointing.md).
 
 --8<-- "algorithms/_Algorithm-Table.md"
 
@@ -155,3 +164,17 @@ See [Sweeps](eval/Sweeps.md) and [Searches](eval/Searches.md).
 | [Sweeps](eval/Sweeps.md) · [Searches](eval/Searches.md)                                             | Run experiments at scale              |
 | [Compilation](api/Compilation.md)                                                                   | Ahead-of-time compilation and caching |
 | [Checkpointing](algorithms/core/Checkpointing.md) · [Tree utilities](tree/Tree.md) · [CLI](cli.md)  | Everything else                       |
+
+## Citation
+
+```bibtex
+@misc{ponse2026jaxnasium,
+      title={Jaxnasium: Embracing PyTrees For Any-Agent, Cross-Suite Reinforcement Learning},
+      author={Koen Ponse and Aske Plaat and Thomas M. Moerland},
+      year={2026},
+      eprint={2610.36075},
+      archivePrefix={arXiv},
+      primaryClass={cs.LG},
+      url={https://arxiv.org/abs/2610.36075},
+}
+```
