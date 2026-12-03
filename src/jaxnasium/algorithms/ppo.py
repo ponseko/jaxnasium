@@ -308,12 +308,6 @@ class PPOAgent(RLAgent):
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
 
-    def normalize_observation(self, observations: PyTree):
-        return self.normalizer.normalize_obs(observations)
-
-    def normalize_reward(self, rewards: PyTree):
-        return self.normalizer.normalize_reward(rewards)
-
     def update_params(self, batch: Transition):
         @eqx.filter_grad
         def __ppo_loss_fn(
