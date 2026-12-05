@@ -71,7 +71,7 @@ class SAC(RLAlgorithm["SACAgent"]):
     learn_alpha: bool = eqx.field(static=True, default=True)
 
     gamma: float = 0.99
-    max_grad_norm: float | None = 10.0
+    max_grad_norm: float = 10.0
     update_every: int = eqx.field(static=True, default=128)
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
     warmup_steps: int = eqx.field(static=True, default=10_000)
@@ -106,34 +106,33 @@ class SAC(RLAlgorithm["SACAgent"]):
         )
 
     @property
-    def optimizer(self):
-        def _create_optimizer(lr_schedule: Schedule):
-            return optax.chain(
-                optax.clip_by_global_norm(self.max_grad_norm)
-                if self.max_grad_norm is not None
-                else optax.identity(),
-                optax.adam(learning_rate=lr_schedule, eps=1e-4),
-            )
-
-        actor_schedule = Schedule(
-            self.learning_rate_actor_start,
-            self.learning_rate_actor_end,
-            self.num_training_updates_actor,
-        )
-        critics_schedule = Schedule(
-            self.learning_rate_critics_start,
-            self.learning_rate_critics_end,
-            self.num_training_updates_critics,
-        )
-        alpha_schedule = Schedule(
-            self.learning_rate_alpha_start,
-            self.learning_rate_alpha_end,
-            self.num_training_updates_alpha,
-        )
+    def learning_rate_schedule(self):
         return {
-            "actor": _create_optimizer(actor_schedule),
-            "critics": _create_optimizer(critics_schedule),
-            "alpha": _create_optimizer(alpha_schedule),
+            "actor": Schedule(
+                self.learning_rate_actor_start,
+                self.learning_rate_actor_end,
+                self.num_training_updates_actor,
+            ),
+            "critics": Schedule(
+                self.learning_rate_critics_start,
+                self.learning_rate_critics_end,
+                self.num_training_updates_critics,
+            ),
+            "alpha": Schedule(
+                self.learning_rate_alpha_start,
+                self.learning_rate_alpha_end,
+                self.num_training_updates_alpha,
+            ),
+        }
+
+    @property
+    def optimizer(self):
+        return {
+            name: optax.chain(
+                optax.clip_by_global_norm(self.max_grad_norm),
+                optax.adam(learning_rate=schedule, eps=1e-4),
+            )
+            for name, schedule in self.learning_rate_schedule.items()
         }
 
     @property
