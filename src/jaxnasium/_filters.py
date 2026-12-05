@@ -1,0 +1,60 @@
+from collections.abc import Callable
+from typing import Any
+
+import equinox as eqx
+import jax
+from jaxtyping import PyTree
+
+
+def filter_scan(
+    f: Callable[[Any, Any], tuple[Any, Any]],
+    init: Any,
+    xs: Any = None,
+    length: int | None = None,
+    reverse: bool = False,
+    unroll: int | bool = 1,
+) -> tuple[Any, Any]:
+    """`jax.lax.scan` but filtered as Equinox does not ship it out of the box:
+        https://github.com/patrick-kidger/equinox/issues/709
+
+    Leaves `jax.lax.scan` accepts (arrays and Python scalars) are scanned as usual; other
+    leaves are passed through unchanged (partition+combine).
+
+    The filtered non-array leaves (e.g. functions) may not be changed in `f` and must be
+    the same in every step.
+    """
+    init_dynamic, init_static = eqx.partition(init, eqx.is_array_like)
+    xs_dynamic, xs_static = eqx.partition(xs, eqx.is_array_like)
+    ys_static = None
+
+    def body(carry_dynamic, x_dynamic):
+        nonlocal ys_static
+        carry, y = f(
+            eqx.combine(carry_dynamic, init_static), eqx.combine(x_dynamic, xs_static)
+        )
+        carry_dynamic, carry_static = eqx.partition(carry, eqx.is_array_like)
+        if not eqx.tree_equal(carry_static, init_static):
+            raise ValueError(
+                "`filter_scan` requires the non-array leaves of the carry (e.g. functions) "
+                "to stay the same, but `f` changed them."
+            )
+        y_dynamic, ys_static = eqx.partition(y, eqx.is_array_like)
+        return carry_dynamic, y_dynamic
+
+    carry_dynamic, ys_dynamic = jax.lax.scan(
+        body, init_dynamic, xs_dynamic, length=length, reverse=reverse, unroll=unroll
+    )
+    return eqx.combine(carry_dynamic, init_static), eqx.combine(ys_dynamic, ys_static)
+
+
+def filter_polyak_update(online: PyTree, target: PyTree, tau: float) -> PyTree:
+    """Polyak (soft target) update `tau * online + (1 - tau) * target`.
+    Same as `optax.incremental_update`, but accepts pytrees with leaves that are not inexact
+    arrays through Equinox filtering.
+    """
+    online_arrays, static = eqx.partition(online, eqx.is_inexact_array)
+    target_arrays = eqx.filter(target, eqx.is_inexact_array)
+    averaged = jax.tree.map(
+        lambda t, o: (1 - tau) * t + tau * o, target_arrays, online_arrays
+    )
+    return eqx.combine(averaged, static)
