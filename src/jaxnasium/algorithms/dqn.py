@@ -241,7 +241,7 @@ class DQNAgent(RLAgent):
             key=key,
             **trainer.critic_kwargs,
         )
-        self.critic_target = jax.tree.map(lambda x: x, self.critic)
+        self.critic_target = self.critic
 
         self.optimizer_state = trainer.optimizer.init(
             eqx.filter(self.critic, eqx.is_inexact_array)

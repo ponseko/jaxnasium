@@ -75,7 +75,7 @@ def tree_map_one_level(fn: Callable, tree, *rest):
     return jax.tree.map(fn, tree, *rest, is_leaf=_is_child_of(tree))
 
 
-def tree_map_distribution(fn: Callable, tree, *rest):
+def tree_map_distribution(fn: Callable, tree, *rest, key=None):
     """Map a function with `distrax.Distribution` instances marked as leaves.
     Additionally, if one of the inputs is a `DistraxContainer`, the function
     is applied to the `distribution` attribute of the `DistraxContainer`.
@@ -85,6 +85,8 @@ def tree_map_distribution(fn: Callable, tree, *rest):
     - `fn`: A function to map over the pytree.
     - `tree`: A pytree.
     - `*rest`: Additional pytrees to map over.
+    - `key`: (PRNGKey) If given, split into one key per distribution, which is passed
+        to `fn` as its last argument. (e.g. `lambda d, k: d.sample(seed=k)`).
     """
     try:
         import distrax
@@ -92,7 +94,7 @@ def tree_map_distribution(fn: Callable, tree, *rest):
         from jaxnasium.algorithms.core._distributions import DistraxContainer
     except ImportError:
         raise ImportError(
-            "jaxnasium.algorithms is required for `jaxnasium.tree.map_distributions()`. Please install  `pip install jaxnasium[algs]`."
+            "jaxnasium.algorithms is required for `jaxnasium.tree.map_distribution()`. Please install  `pip install jaxnasium[algs]`."
         )
 
     if isinstance(tree, DistraxContainer):
@@ -105,6 +107,8 @@ def tree_map_distribution(fn: Callable, tree, *rest):
     rest = tuple(r.distributions if isinstance(r, distrax.Joint) else r for r in rest)
 
     is_dist = lambda x: isinstance(x, distrax.Distribution)
+    if key is not None:
+        rest = (*rest, tree_split_key_like(key, tree, is_leaf=is_dist))
     result = jax.tree.map(fn, tree, *rest, is_leaf=is_dist)
 
     # e.g. sample_and_log_prob returns a (sample, log_prob) tuple,

@@ -41,16 +41,6 @@ def _is_categorical_distribution(action_dist: distrax.Distribution) -> bool:
     return False
 
 
-def _unwrap_joint(action_dist):
-    if isinstance(action_dist, distrax.Joint):
-        return action_dist.distributions
-    return action_dist
-
-
-def _is_dist(x):
-    return isinstance(x, distrax.Distribution)
-
-
 class Alpha(eqx.Module):
     ent_coef: jnp.ndarray
 
@@ -353,7 +343,7 @@ class SACAgent(RLAgent):
             )
         )(ensamble_critics_keys)
 
-        self.critics_target = jax.tree.map(lambda x: x, self.critics)
+        self.critics_target = self.critics
         self.alpha = Alpha(jnp.log(trainer.init_alpha))
 
         self.optimizer_state = jym.tree.map_one_level(
@@ -405,10 +395,8 @@ class SACAgent(RLAgent):
         @eqx.filter_grad
         def __sac_actor_loss(params, train_batch: Transition):
             action_dist = jax.vmap(params)(train_batch.observation)
-            action_dist = _unwrap_joint(action_dist)
-            keys = jym.tree.split_key_like(key, action_dist, is_leaf=_is_dist)
             action, action_log_prob = jym.tree.map_distribution(
-                lambda d, k: d.sample_and_log_prob(seed=k), action_dist, keys
+                lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
             )
             q = ensambled_vmap(self.critics, train_batch.observation, action)
             target = jym.tree.map_distribution(
@@ -442,10 +430,8 @@ class SACAgent(RLAgent):
         trainer = self.trainer
 
         action_dist = jax.vmap(self.actor)(batch.next_observation)
-        action_dist = _unwrap_joint(action_dist)
-        keys = jym.tree.split_key_like(key, action_dist, is_leaf=_is_dist)
         action, action_log_prob = jym.tree.map_distribution(
-            lambda d, k: d.sample_and_log_prob(seed=k), action_dist, keys
+            lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
         )
         q = ensambled_vmap(self.critics_target, batch.next_observation, action)
         target = jym.tree.map_distribution(
