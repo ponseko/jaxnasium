@@ -17,14 +17,12 @@ def filter_scan(
     """`jax.lax.scan` but filtered as Equinox does not ship it out of the box:
         https://github.com/patrick-kidger/equinox/issues/709
 
-    Leaves `jax.lax.scan` accepts (arrays and Python scalars) are scanned as usual; other
-    leaves are passed through unchanged (partition+combine).
-
-    The filtered non-array leaves (e.g. functions) may not be changed in `f` and must be
-    the same in every step.
+    Array leaves are scanned as usual and all other leaves (functions, Python scalars, ...)
+    are static: passed through unchanged (partition+combine).
+    These static leaves of the carry may not be changed by `f`.
     """
-    init_dynamic, init_static = eqx.partition(init, eqx.is_array_like)
-    xs_dynamic, xs_static = eqx.partition(xs, eqx.is_array_like)
+    init_dynamic, init_static = eqx.partition(init, eqx.is_array)
+    xs_dynamic, xs_static = eqx.partition(xs, eqx.is_array)
     ys_static = None
 
     def body(carry_dynamic, x_dynamic):
@@ -32,13 +30,14 @@ def filter_scan(
         carry, y = f(
             eqx.combine(carry_dynamic, init_static), eqx.combine(x_dynamic, xs_static)
         )
-        carry_dynamic, carry_static = eqx.partition(carry, eqx.is_array_like)
+        carry_dynamic, carry_static = eqx.partition(carry, eqx.is_array)
         if not eqx.tree_equal(carry_static, init_static):
             raise ValueError(
-                "`filter_scan` requires the non-array leaves of the carry (e.g. functions) "
-                "to stay the same, but `f` changed them."
+                "`filter_scan` requires the non-array leaves of the carry to stay the "
+                "same, but `f` changed them. If `init` holds a Python scalar that `f` "
+                "updates, pass it as an array instead (e.g. `jnp.asarray(0)`)."
             )
-        y_dynamic, ys_static = eqx.partition(y, eqx.is_array_like)
+        y_dynamic, ys_static = eqx.partition(y, eqx.is_array)
         return carry_dynamic, y_dynamic
 
     carry_dynamic, ys_dynamic = jax.lax.scan(

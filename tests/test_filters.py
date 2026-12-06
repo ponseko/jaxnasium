@@ -26,3 +26,29 @@ def test_filter_polyak_update_passes_through_non_inexact_leaves():
     assert out[1] == 3
     expected = (online.layers[0].weight + target.layers[0].weight) / 2
     assert jnp.allclose(out[0].layers[0].weight, expected)
+
+
+def test_filter_scan_passes_through_non_array_leaves():
+    """Arrays are scanned as in `jax.lax.scan`; all other leaves (here functions and a
+    Python float, in the carry, `xs` and `ys`) are static and passed through unchanged."""
+
+    def f(carry, x):
+        activation, count, scale = carry
+        assert isinstance(scale, float)  # static, as in `eqx.filter_jit`, not traced
+        value, transform = x
+        return (activation, count + 1, scale), (
+            scale * activation(transform(value)),
+            transform,
+        )
+
+    init = (jax.nn.relu, jnp.asarray(0), 2.0)
+    xs = (jnp.array([-1.0, 2.0]), jnp.negative)
+    (activation, count, scale), (ys, transform) = jym.filter_scan(f, init, xs)
+    assert activation is jax.nn.relu and transform is jnp.negative
+    assert count == 2 and scale == 2.0
+    assert jnp.array_equal(ys, jnp.array([2.0, 0.0]))
+
+
+def test_filter_scan_raises_when_non_array_carry_changes():
+    with pytest.raises(ValueError, match="non-array leaves of the carry"):
+        jym.filter_scan(lambda carry, _: (jnp.tanh, None), jax.nn.relu, length=2)

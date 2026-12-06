@@ -190,7 +190,7 @@ class SAC(RLAlgorithm["SACAgent"]):
             return runner_state, self.reduce_metrics_fn(metrics)
 
         runner_state = (agent, buffer, *warmup_state)
-        runner_state, metrics = jax.lax.scan(
+        runner_state, metrics = jym.filter_scan(
             train_step, runner_state, jnp.arange(self.num_iterations)
         )
         updated_agent = runner_state[0]
@@ -255,7 +255,7 @@ class SAC(RLAlgorithm["SACAgent"]):
             length = self.rollout_length
 
         # Do rollout
-        rollout_state, trajectory_batch = jax.lax.scan(
+        rollout_state, trajectory_batch = jym.filter_scan(
             env_step, rollout_state, None, length
         )
 
@@ -275,7 +275,7 @@ class SAC(RLAlgorithm["SACAgent"]):
                 agent = update_fn(agent, update_step_key, minibatch)
                 return (agent, rng), None
 
-            (updated_agent, _), _ = jax.lax.scan(
+            (updated_agent, _), _ = jym.filter_scan(
                 scan_fn, (agent, update_key), None, length=num_updates
             )
             return updated_agent
@@ -333,7 +333,7 @@ class SACAgent(RLAgent):
             **actor_kwargs,
         )
         ensamble_critics_keys = jax.random.split(critics_key, 2)  # 2 critics
-        self.critics = jax.vmap(
+        self.critics = eqx.filter_vmap(
             lambda key: QValueNetwork(
                 env.observation_space,
                 env.action_space,
@@ -438,7 +438,9 @@ class SACAgent(RLAgent):
         )
         target = jym.tree.batch_mean(target)
         q_target = batch.reward + (1.0 - batch.terminated) * trainer.gamma * target
-        grads = jax.vmap(__sac_qnet_loss, in_axes=(0, None))(self.critics, batch)
+        grads = eqx.filter_vmap(__sac_qnet_loss, in_axes=(eqx.if_array(0), None))(
+            self.critics, batch
+        )
         updates, optimizer_state = trainer.optimizer["critics"].update(
             grads,
             self.optimizer_state["critics"],
