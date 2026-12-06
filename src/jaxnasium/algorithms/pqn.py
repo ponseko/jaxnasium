@@ -64,20 +64,16 @@ class PQN(RLAlgorithm["PQNAgent"]):
     @property
     def learning_rate_schedule(self):
         return Schedule(
-            start=self.learning_rate_start,
-            end=self.learning_rate_end,
-            transition_steps=self.num_training_updates,
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
         )
 
     @property
     def epsilon_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         return Schedule(
-            start=self.epsilon_start,
-            end=self.epsilon_end,
-            transition_steps=max(
-                1, int(self.exploration_fraction * self.num_training_updates)
-            ),
+            self.epsilon_start,
+            self.epsilon_end,
+            max(1, int(self.exploration_fraction * self.num_training_updates)),
         )
 
     @property
@@ -165,12 +161,6 @@ class PQN(RLAlgorithm["PQNAgent"]):
         )
         train_batch = replace(train_batch, return_=returns)
 
-        # (num_steps * num_envs, ...) > (batch_size, ...)
-        train_batch = jax.tree.map(
-            lambda x: x.reshape((self.batch_size,) + x.shape[2:]),
-            train_batch,
-        )
-
         # Update agent over multiple epochs x minibatches
         key, rng = jax.random.split(rng)
         agent = self._update_agent(key, agent, train_batch)
@@ -189,6 +179,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
             minibatch_rng=key,
             num_epochs=self.num_epochs,
             num_minibatches=self.num_minibatches,
+            n_batch_axis=2,  # (num_steps, num_envs, ...)
         )
         return agent
 

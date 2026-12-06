@@ -61,17 +61,13 @@ class PPO(RLAlgorithm["PPOAgent"]):
     @property
     def learning_rate_schedule(self):
         return Schedule(
-            start=self.learning_rate_start,
-            end=self.learning_rate_end,
-            transition_steps=self.num_training_updates,
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
         )
 
     @property
     def ent_coef_schedule(self):
         return Schedule(
-            start=self.ent_coef_start,
-            end=self.ent_coef_end,
-            transition_steps=self.num_training_updates,
+            self.ent_coef_start, self.ent_coef_end, self.num_training_updates
         )
 
     @property
@@ -157,12 +153,6 @@ class PPO(RLAlgorithm["PPOAgent"]):
         )
         train_batch = replace(train_batch, advantage=advantages, return_=returns)
 
-        # (num_steps * num_envs, ...) > (batch_size, ...)
-        train_batch = jax.tree.map(
-            lambda x: x.reshape((self.batch_size,) + x.shape[2:]),
-            train_batch,
-        )
-
         # Update agent over multiple epochs x minibatches
         key, rng = jax.random.split(rng)
         agent = self._update_agent(key, agent, train_batch)
@@ -181,6 +171,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
             minibatch_rng=key,
             num_epochs=self.num_epochs,
             num_minibatches=self.num_minibatches,
+            n_batch_axis=2,  # (num_steps, num_envs, ...)
         )
         return agent
 
