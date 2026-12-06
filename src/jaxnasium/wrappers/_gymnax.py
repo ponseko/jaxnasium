@@ -7,13 +7,16 @@ from jaxtyping import PRNGKeyArray
 from jaxnasium._environment import Observation, TEnvState, TimeStep
 from jaxnasium._spaces import Space
 
-from ._util import gymnasium_to_jaxnasium_space
+from ._util import add_channel_axis_space, gymnasium_to_jaxnasium_space
 from ._wrappers import Wrapper
 
 # Step-limit field on the env params and step-counter field on the env state.
 # Libraries stick to different names here:
 _MAX_STEPS_FIELDS = ("max_steps_in_episode", "max_timesteps")
 _TIME_FIELDS = ("time", "timestep")
+# Envs whose observation is a spatial 2D grid `(H, W)`: given a channel axis, `(H, W, 1)`,
+# so they are images like those of the other suites.
+_SPATIAL_ENVS = ("Catch", "DeepSea", "MNISTBandit")
 
 
 class GymnaxWrapper(Wrapper):
@@ -42,6 +45,8 @@ class GymnaxWrapper(Wrapper):
 
     def reset(self, key: PRNGKeyArray) -> tuple[Observation, TEnvState]:
         obs, env_state = self._env.reset(key, self.params)
+        if type(self._env).__name__ in _SPATIAL_ENVS:
+            obs = obs[..., None]
         return obs, env_state
 
     def step(
@@ -57,34 +62,30 @@ class GymnaxWrapper(Wrapper):
                 key, state, action, _params
             )
             terminated, truncated = done, False
-
-            timestep_step = TimeStep(
-                observation=obs,
-                reward=reward,
-                terminated=terminated,
-                truncated=truncated,
-                info=info,
+        else:
+            # Handle truncation:
+            # We increase the step limit by 1 so that the done flag from Gymnax
+            # only triggers when the episode terminates without truncation.
+            # Then we set truncate manually in this wrapper based on the original step limit.
+            original_max_steps = getattr(_params, max_steps_field)
+            altered_params = eqx.tree_at(
+                lambda x: getattr(x, max_steps_field),
+                _params,
+                replace_fn=lambda x: x + 1,
             )
-            timestep, state = self.auto_reset(key, timestep_step, state_step)
-            return timestep, state
+            obs, state_step, reward, done, info = self._env.step_env(
+                key, state, action, altered_params
+            )
+            terminated = done  # did not truncate due to the +1 in the step limit
+            time_field = next(
+                (f for f in _TIME_FIELDS if hasattr(state_step, f)), "time"
+            )
+            truncated = getattr(state_step, time_field) >= original_max_steps
 
-        # Handle truncation:
-        # We increase the step limit by 1 so that the done flag from Gymnax
-        # only triggers when the episode terminates without truncation.
-        # Then we set truncate manually in this wrapper based on the original step limit.
-        original_max_steps = getattr(_params, max_steps_field)
-        altered_params = eqx.tree_at(
-            lambda x: getattr(x, max_steps_field), _params, replace_fn=lambda x: x + 1
-        )
-        obs_step, state_step, reward, done, info = self._env.step_env(
-            key, state, action, altered_params
-        )
-        terminated = done  # did not truncate due to the +1 in the step limit
-        time_field = next((f for f in _TIME_FIELDS if hasattr(state_step, f)), "time")
-        truncated = getattr(state_step, time_field) >= original_max_steps
-
+        if type(self._env).__name__ in _SPATIAL_ENVS:
+            obs = obs[..., None]
         timestep_step = TimeStep(
-            observation=obs_step,
+            observation=obs,
             reward=reward,
             terminated=terminated,
             truncated=truncated,
@@ -98,7 +99,10 @@ class GymnaxWrapper(Wrapper):
         # ensuring space properties are not tracers:
         with jax.ensure_compile_time_eval():
             space = self._env.observation_space(self.params)
-        return gymnasium_to_jaxnasium_space(space)
+        space = gymnasium_to_jaxnasium_space(space)
+        if type(self._env).__name__ in _SPATIAL_ENVS:
+            space = add_channel_axis_space(space)  # type: ignore
+        return space
 
     @property
     def action_space(self) -> Space:
