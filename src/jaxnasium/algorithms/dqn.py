@@ -129,7 +129,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             return runner_state, self.reduce_metrics_fn(metrics)
 
         runner_state = (agent, buffer, *warmup_state)
-        runner_state, metrics = jax.lax.scan(
+        runner_state, metrics = jym.filter_scan(
             train_step, runner_state, jnp.arange(self.num_iterations)
         )
         updated_agent = runner_state[0]
@@ -173,7 +173,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             minibatch = minibatch.normalize(agent.normalizer)
             return (agent.update_params(minibatch), rng), None
 
-        (updated_agent, _), _ = jax.lax.scan(
+        (updated_agent, _), _ = jym.filter_scan(
             scan_fn, (agent, key), None, length=self.num_updates
         )
         return updated_agent
@@ -216,7 +216,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             length = self.rollout_length
 
         # Do rollout
-        rollout_state, trajectory_batch = jax.lax.scan(
+        rollout_state, trajectory_batch = jym.filter_scan(
             env_step, rollout_state, None, length
         )
 

@@ -5,6 +5,8 @@ from typing import TypeVar
 import jax
 from jaxtyping import PRNGKeyArray
 
+from jaxnasium import filter_scan
+
 from ._transition import Transition
 
 Carry = TypeVar("Carry")
@@ -22,7 +24,8 @@ def scan_minibatch_epoch(
     unroll: int | bool | tuple[int | bool, int | bool] = (False, False),
 ):
     """
-    A simple double `jax.lax.scan` loop over num_epochs x num_minibatches.
+    A simple double `jym.filter_scan` (Equinox style filtered `jax.lax.scan`)
+    loop over num_epochs x num_minibatches.
 
     Each epoch reshuffles the `xs_batch` into `num_minibatches`.
     Follows the same pattern as `jax.lax.scan`, but has a nested loop.
@@ -42,11 +45,11 @@ def scan_minibatch_epoch(
     def _inner(carry: Carry, key: PRNGKeyArray):
         minibatches = xs_batch.make_minibatches(key, num_minibatches)
         inner_unroll = unroll if isinstance(unroll, int) else unroll[1]
-        return jax.lax.scan(f, carry, minibatches, unroll=inner_unroll)
+        return filter_scan(f, carry, minibatches, unroll=inner_unroll)
 
     keys = jax.random.split(minibatch_rng, num_epochs)
     outer_unroll = unroll if isinstance(unroll, int) else unroll[0]
-    return jax.lax.scan(_inner, init, keys, unroll=outer_unroll)
+    return filter_scan(_inner, init, keys, unroll=outer_unroll)
 
 
 def scan_transitions(
