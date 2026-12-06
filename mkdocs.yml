@@ -92,5 +92,6 @@ nav:
 
   - Miscellaneous:
     - 'tree/Tree.md'
+    - 'filters.md'
     - 'api/Compilation.md'
     - 'cli.md'

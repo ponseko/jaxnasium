@@ -20,6 +20,10 @@ def filter_scan(
     Array leaves are scanned as usual and all other leaves (functions, Python scalars, ...)
     are static: passed through unchanged (partition+combine).
     These static leaves of the carry may not be changed by `f`.
+
+    In contrast to a regular `jax.lax.scan` this scan does not stack python scalars
+    in its output (ys): a Python scalar stays a single scalar rathar than being stacked. Explicitely
+    return arrays for values that should be stacked.
     """
     init_dynamic, init_static = eqx.partition(init, eqx.is_array)
     xs_dynamic, xs_static = eqx.partition(xs, eqx.is_array)
