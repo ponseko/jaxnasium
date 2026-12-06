@@ -1139,6 +1139,7 @@ class FrameStackWrapper(Wrapper):
     in `info` is stacked as well, so bootstrapping on truncation sees the full stack.
 
     Apply this before vectorization (`VecEnvWrapper`); the algorithms add that themselves.
+    For the frames as channels instead, use `FrameStackConcatWrapper`.
 
     **Arguments:**
 
@@ -1213,3 +1214,45 @@ class FrameStackWrapper(Wrapper):
             lambda s: _stack_space(s, self.num_frames), space, is_leaf=_is_space
         )
         return eqx.combine(stacked, masks)
+
+
+def _concat_frames(x):
+    if x.ndim <= 1:
+        return x
+    axes = (*range(1, x.ndim - 1), 0, x.ndim - 1)
+    return x.transpose(axes).reshape(*x.shape[1:-1], -1)
+
+
+def _concat_frames_space(space: Space) -> Space:
+    if isinstance(space, Box):
+        low, high = (
+            _concat_frames(np.broadcast_to(b, space.shape))
+            for b in (space.low, space.high)
+        )
+        return Box(low=low, high=high, shape=low.shape, dtype=space.dtype)
+    nvec = _concat_frames(
+        np.asarray(space.nvec)  # type: ignore
+    )  # stacked Discrete/MultiDiscrete -> MultiDiscrete
+    concatenated = MultiDiscrete(nvec=nvec, dtype=space.dtype)
+    concatenated.shape = nvec.shape
+    return concatenated
+
+
+class FrameStackConcatWrapper(TransformObservationWrapper):
+    """`FrameStackWrapper`, with the frames concatenated along the last axis of each
+    observation: a leaf of shape `shape` becomes `(*shape[:-1], num_frames * shape[-1])`,
+    oldest frame first.
+
+    E.g. an image `(H, W, C)` becomes `(H, W, num_frames * C)` (the frames as channels).
+    Scalar observations become `(num_frames,)`, as with `FrameStackWrapper`.
+
+    **Arguments:**
+
+    - `env`: Environment to wrap.
+    - `num_frames`: Number of frames to stack. Default is 4.
+    """
+
+    def __init__(self, env: Environment, num_frames: int = 4):
+        self._env = FrameStackWrapper(env, num_frames=num_frames)
+        self.func = _concat_frames
+        self.observation_space_fn = _concat_frames_space

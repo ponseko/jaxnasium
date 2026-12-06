@@ -29,6 +29,7 @@ from .wrappers import (
     DiscreteActionWrapper as DiscreteActionWrapper,
     FlattenActionSpaceWrapper as FlattenActionSpaceWrapper,
     FlattenObservationWrapper as FlattenObservationWrapper,
+    FrameStackConcatWrapper as FrameStackConcatWrapper,
     FrameStackWrapper as FrameStackWrapper,
     LogWrapper as LogWrapper,
     MetaParamsWrapper as MetaParamsWrapper,
