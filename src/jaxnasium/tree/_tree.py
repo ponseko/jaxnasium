@@ -291,10 +291,14 @@ def tree_gather_actions(tree: PyTree, actions: PyTree, axis=-1):
     is then returned as is. This is also infered when the indices are floating
     point indices.
 
+    The (integer) actions must have the shape of the values without the action axis,
+    e.g. values `(batch, num_actions)` with actions `(batch,)`, or the same number of
+    dimensions with a size-1 action axis. `jax.vmap` for extra axes.
+
     **Arguments**:
         tree: Array or Pytree of arrays.
-        actions: Array or same-structure Pytree of arrays as `tree`. The final axis of
-        `actions` must contain elements that are valid indices for the corresponding arrays in `tree`.
+        actions: Array or same-structure Pytree of arrays as `tree`, holding valid indices
+        into the action axis of the corresponding arrays in `tree`.
         axis: The axis on which the actions live on each leaf within the tree.
     """
 
@@ -304,7 +308,14 @@ def tree_gather_actions(tree: PyTree, actions: PyTree, axis=-1):
         indices = jnp.asarray(indices)
         if jnp.isdtype(indices.dtype, "real floating"):
             return arr
-        indices = jnp.reshape(indices, indices.shape + (1,) * (arr.ndim - indices.ndim))
+        if indices.ndim == arr.ndim - 1:
+            indices = jnp.expand_dims(indices, axis)
+        elif indices.ndim != arr.ndim:
+            raise ValueError(
+                f"Action indices of shape {indices.shape} do not match values of shape "
+                f"{arr.shape}: expected the values' shape without the action axis "
+                f"(axis={axis}). For (e.g.) an ensemble axis, vmap over it."
+            )
         return jnp.take_along_axis(arr, indices, axis=axis).squeeze(axis)
 
     return jax.tree.map(gather_actions, tree, actions)
