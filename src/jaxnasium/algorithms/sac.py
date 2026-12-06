@@ -446,10 +446,9 @@ class SACAgent(RLAgent):
         )
         new_critics = eqx.apply_updates(self.critics, updates)
 
-        new_critics_target = jax.tree.map(
-            lambda x, y: (1 - trainer.tau) * x + trainer.tau * y,
-            self.critics_target,
-            new_critics,
+        # update target
+        new_critics_target = jym.filter_polyak_update(
+            new_critics, self.critics_target, trainer.tau
         )
         optimizer_state = {**self.optimizer_state, "critics": optimizer_state}
         return self.replace(

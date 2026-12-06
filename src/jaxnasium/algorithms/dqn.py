@@ -299,11 +299,9 @@ class DQNAgent(RLAgent):
         )
         new_critic = eqx.apply_updates(self.critic, updates)
 
-        # update target policy
-        new_critic_target = jax.tree.map(
-            lambda x, y: (1 - trainer.tau) * x + trainer.tau * y,
-            self.critic_target,
-            new_critic,
+        # update target
+        new_critic_target = jym.filter_polyak_update(
+            new_critic, self.critic_target, trainer.tau
         )
 
         return self.replace(
