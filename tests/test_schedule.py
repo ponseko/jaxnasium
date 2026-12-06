@@ -35,3 +35,17 @@ def test_multi_agent_constant_returns_start_tree_with_none_end():
     )
     out = schedule(5)
     assert out == {"agent_0": 1.0, "agent_1": 0.5}
+
+
+def test_mixed_single_and_per_agent():
+    """E.g. a per-agent `epsilon_start` with the default scalar `epsilon_end`."""
+    per_agent_end = Schedule(1.0, {"agent_0": 0.0, "agent_1": 0.5}, 10)(5)
+    assert per_agent_end == pytest.approx({"agent_0": 0.5, "agent_1": 0.75})
+    per_agent_start = Schedule({"agent_0": 1.0, "agent_1": 2.0}, 0.0, 10)(5)
+    assert per_agent_start == pytest.approx({"agent_0": 0.5, "agent_1": 1.0})
+
+
+def test_single_start_per_agent_end_with_none():
+    """The agent with `end=None` stays at the shared start, rather than `None`."""
+    out = Schedule(1.0, {"agent_0": None, "agent_1": 0.0}, 10)(5)
+    assert out == pytest.approx({"agent_0": 1.0, "agent_1": 0.5})
