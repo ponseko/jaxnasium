@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections import namedtuple
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -27,9 +26,6 @@ from jaxnasium.algorithms.core import (
 from .agent_networks import QValueNetwork
 
 logger = logging.getLogger(__name__)
-
-# differentiates tuple carry from multi agent tuple agents
-QLambdaCarry = namedtuple("QLambdaCarry", ["next_return", "q_lambda"])
 
 
 class PQN(RLAlgorithm["PQNAgent"]):
@@ -149,16 +145,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
         agent = agent.update_normalizer(trajectory_batch)
 
         # Calculate Qlambda returns, add to trajectory batch
-        # we pass a q_lambda of 0.0 on the first iteration
-        carry = QLambdaCarry(jnp.zeros(self.num_envs), 0.0)
-        _, returns = (
-            train_batch.scan(  # We can use a normal scan, but this custom scan automatically handles multi-agent scenarios
-                lambda re, transition: self._compute_q_lambda_scan(re, transition),
-                carry,
-                reverse=True,
-                unroll=8,
-            )
-        )
+        returns = agent.compute_q_lambda_returns(train_batch)
         train_batch = replace(train_batch, return_=returns)
 
         # Update agent over multiple epochs x minibatches
@@ -229,25 +216,6 @@ class PQN(RLAlgorithm["PQNAgent"]):
 
         return rollout_state, trajectory_batch
 
-    def _compute_q_lambda_scan(self, next_return_and_lambda, transition: Transition):
-        # q_lambda is 0.0 on the first iteration, afterwards it is self.q_lambda
-        next_return, q_lambda = next_return_and_lambda
-
-        next_q_values = jym.tree.batch_mean(
-            jax.tree.map(lambda q: jnp.max(q, axis=-1), transition.next_value)
-        )
-
-        # bootstrap only on truncated or non-terminal
-        bootstrap = (1 - transition.terminated) * next_q_values
-        blended = q_lambda * next_return + (1 - q_lambda) * bootstrap
-
-        done = jnp.logical_or(transition.terminated, transition.truncated)
-        return_this_step = transition.reward + (
-            self.gamma * (((1 - done) * blended) + (done * bootstrap))
-        )
-
-        return QLambdaCarry(return_this_step, self.q_lambda), return_this_step
-
 
 class PQNAgent(RLAgent):
     trainer: PQN
@@ -298,6 +266,34 @@ class PQNAgent(RLAgent):
 
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
+
+    def compute_q_lambda_returns(self, batch: Transition) -> Array:
+        trainer = self.trainer
+        target_q_lambda = jnp.asarray(trainer.q_lambda)
+
+        def _q_lambda_scan(next_return_and_lambda, transition: Transition):
+            # q_lambda is 0.0 on the first iteration, afterwards it is trainer.q_lambda
+            next_return, q_lambda = next_return_and_lambda
+
+            next_q_values = jym.tree.batch_mean(
+                jax.tree.map(lambda q: jnp.max(q, axis=-1), transition.next_value)
+            )
+
+            # bootstrap only on truncated or non-terminal
+            bootstrap = (1 - transition.terminated) * next_q_values
+            blended = q_lambda * next_return + (1 - q_lambda) * bootstrap
+
+            done = jnp.logical_or(transition.terminated, transition.truncated)
+            return_this_step = transition.reward + (
+                trainer.gamma * (((1 - done) * blended) + (done * bootstrap))
+            )
+
+            return (return_this_step, target_q_lambda), return_this_step
+
+        # we pass a q_lambda of 0.0 on the first iteration
+        carry = (jnp.zeros(trainer.num_envs), jnp.zeros_like(target_q_lambda))
+        _, returns = jax.lax.scan(_q_lambda_scan, carry, batch, reverse=True, unroll=8)
+        return returns
 
     def update_params(self, batch: Transition):
         @eqx.filter_grad
