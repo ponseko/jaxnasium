@@ -29,8 +29,9 @@ def test_filter_polyak_update_passes_through_non_inexact_leaves():
 
 
 def test_filter_scan_passes_through_non_array_leaves():
-    """Arrays are scanned as in `jax.lax.scan`; all other leaves (here functions and a
-    Python float, in the carry, `xs` and `ys`) are static and passed through unchanged."""
+    """Arrays are scanned as in `jax.lax.scan`; other leaves of the carry and `xs` (here
+    functions and a Python float) are static and passed through unchanged. In `ys`, Python
+    scalars are stacked as in `jax.lax.scan` and functions are returned once."""
 
     def f(carry, x):
         activation, count, scale = carry
@@ -39,16 +40,33 @@ def test_filter_scan_passes_through_non_array_leaves():
         return (activation, count + 1, scale), (
             scale * activation(transform(value)),
             transform,
+            scale,
         )
 
     init = (jax.nn.relu, jnp.asarray(0), 2.0)
     xs = (jnp.array([-1.0, 2.0]), jnp.negative)
-    (activation, count, scale), (ys, transform) = jym.filter_scan(f, init, xs)
+    (activation, count, scale), (ys, transform, scales) = jym.filter_scan(f, init, xs)
     assert activation is jax.nn.relu and transform is jnp.negative
     assert count == 2 and scale == 2.0
     assert jnp.array_equal(ys, jnp.array([2.0, 0.0]))
+    assert jnp.array_equal(scales, jnp.array([2.0, 2.0]))
 
 
 def test_filter_scan_raises_when_non_array_carry_changes():
     with pytest.raises(ValueError, match="non-array leaves of the carry"):
         jym.filter_scan(lambda carry, _: (jnp.tanh, None), jax.nn.relu, length=2)
+
+
+def test_filter_scan_filter_spec_scans_python_scalars():
+    """With `filter_spec=eqx.is_array_like` Python scalars in the carry are scanned"""
+
+    def f(carry, _):
+        activation, count = carry
+        return (activation, count + 1), None
+
+    init = (jax.nn.relu, 0)
+    with pytest.raises(ValueError, match="non-array leaves of the carry"):
+        jym.filter_scan(f, init, length=3)
+    spec = (eqx.is_array, eqx.is_array_like)
+    (activation, count), _ = jym.filter_scan(f, init, length=3, filter_spec=spec)
+    assert activation is jax.nn.relu and count == 3

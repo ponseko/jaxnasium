@@ -217,7 +217,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
             length = self.num_steps
 
         # Do rollout
-        rollout_state, trajectory_batch = jym.filter_scan(
+        rollout_state, trajectory_batch = jax.lax.scan(
             env_step, rollout_state, None, length
         )
 

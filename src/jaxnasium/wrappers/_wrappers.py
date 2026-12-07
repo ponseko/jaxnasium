@@ -10,7 +10,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import Array, Float, PRNGKeyArray, PyTree, Real
+from jaxtyping import Array, Float, Int, PRNGKeyArray, PyTree, Real
 
 import jaxnasium as jym
 from jaxnasium._environment import (
@@ -188,7 +188,7 @@ class LogEnvState(eqx.Module, Generic[TEnvState]):
     episode_lengths: int | Array
     returned_episode_returns: float | Array
     returned_episode_lengths: int | Array
-    timestep: int | Array = 0
+    timestep: Int[Array, " "]
 
 
 class LogWrapper(Wrapper):
@@ -234,7 +234,7 @@ class LogWrapper(Wrapper):
             episode_lengths=initial_lengths,
             returned_episode_returns=initial_returns,
             returned_episode_lengths=initial_lengths,
-            timestep=0,
+            timestep=jnp.asarray(0),
         )
 
         return obs, state
@@ -283,7 +283,7 @@ class NormalizeVecObsState(eqx.Module, Generic[TEnvState]):
     env_state: TEnvState
     mean: Float[Array, "..."]
     var: Float[Array, "..."]
-    count: float
+    count: Float[Array, "..."]
 
 
 class NormalizeVecObsWrapper(Wrapper):
@@ -346,7 +346,7 @@ class NormalizeVecObsWrapper(Wrapper):
             env_state=env_state,
             mean=jax.tree.map(jnp.zeros_like, obs_template),
             var=jax.tree.map(jnp.ones_like, obs_template),
-            count=1e-4,
+            count=jnp.asarray(1e-4),
         )
         normalized_obs, state = self.update_state_and_get_obs(obs, state)
         normalized_obs = eqx.combine(normalized_obs, masks)
@@ -371,7 +371,7 @@ class NormalizeVecRewState(eqx.Module, Generic[TEnvState]):
     env_state: TEnvState
     mean: Float[Array, "..."]
     var: Float[Array, "..."]
-    count: float
+    count: Float[Array, "..."]
     return_val: Float[Array, "..."]
 
 
@@ -404,7 +404,7 @@ class NormalizeVecRewardWrapper(Wrapper):
             env_state=env_state,
             mean=jnp.zeros(num_agents).squeeze(),
             var=jnp.ones(num_agents).squeeze(),
-            count=1e-4,
+            count=jnp.asarray(1e-4),
             return_val=jnp.zeros((num_agents, batch_count)).squeeze(),
         )
 

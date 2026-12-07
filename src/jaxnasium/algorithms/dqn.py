@@ -216,7 +216,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             length = self.rollout_length
 
         # Do rollout
-        rollout_state, trajectory_batch = jym.filter_scan(
+        rollout_state, trajectory_batch = jax.lax.scan(
             env_step, rollout_state, None, length
         )
 

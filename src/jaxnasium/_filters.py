@@ -13,19 +13,21 @@ def filter_scan(
     length: int | None = None,
     reverse: bool = False,
     unroll: int | bool = 1,
+    *,
+    filter_spec: PyTree[Callable[[Any], bool]] = eqx.is_array,
 ) -> tuple[Any, Any]:
     """`jax.lax.scan` but filtered as Equinox does not ship it out of the box:
         https://github.com/patrick-kidger/equinox/issues/709
 
-    Array leaves are scanned as usual and all other leaves (functions, Python scalars, ...)
-    are static: passed through unchanged (partition+combine).
-    These static leaves of the carry may not be changed by `f`.
+    Array leaves are scanned as usual. Other leaves of `init` and `xs` (functions, Python
+    scalars, ...) are static and passed through unchanged (partition+combine). Those in the
+    carry may not be changed by `f`.
 
-    In contrast to a regular `jax.lax.scan` this scan does not stack python scalars
-    in its output (ys): a Python scalar stays a single scalar rathar than being stacked. Explicitely
-    return arrays for values that should be stacked.
+    `filter_spec` (as in `eqx.partition`, also a pytree prefix of `init`) chooses which
+    leaves of the carry are scanned. E.g. `eqx.is_array_like` also scans Python scalars,
+    as `jax.lax.scan` does.
     """
-    init_dynamic, init_static = eqx.partition(init, eqx.is_array)
+    init_dynamic, init_static = eqx.partition(init, filter_spec)
     xs_dynamic, xs_static = eqx.partition(xs, eqx.is_array)
     ys_static = None
 
@@ -34,14 +36,15 @@ def filter_scan(
         carry, y = f(
             eqx.combine(carry_dynamic, init_static), eqx.combine(x_dynamic, xs_static)
         )
-        carry_dynamic, carry_static = eqx.partition(carry, eqx.is_array)
+        carry_dynamic, carry_static = eqx.partition(carry, filter_spec)
         if not eqx.tree_equal(carry_static, init_static):
             raise ValueError(
                 "`filter_scan` requires the non-array leaves of the carry to stay the "
                 "same, but `f` changed them. If `init` holds a Python scalar that `f` "
-                "updates, pass it as an array instead (e.g. `jnp.asarray(0)`)."
+                "updates, pass it as an array (e.g. `jnp.asarray(0)`) or set "
+                "`filter_spec` (e.g. `eqx.is_array_like`)."
             )
-        y_dynamic, ys_static = eqx.partition(y, eqx.is_array)
+        y_dynamic, ys_static = eqx.partition(y, eqx.is_array_like)
         return carry_dynamic, y_dynamic
 
     carry_dynamic, ys_dynamic = jax.lax.scan(
