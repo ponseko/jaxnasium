@@ -85,7 +85,7 @@ episodic life, truncation after 108k frames) and observation wrappers (frame ski
 `observation_style` selects the observations:
 
 ```python
-env = jym.make("jaxtari:breakout")  # (4, 84, 84) grayscale pixels (default)
+env = jym.make("jaxtari:breakout")  # (84, 84, 4) grayscale pixels (default)
 env = jym.make("jaxtari:breakout", observation_style="objects")  # flat vector of object features
 ```
 

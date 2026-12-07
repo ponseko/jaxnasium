@@ -14,9 +14,8 @@ class OctaxWrapper(Wrapper):
     """
     Wrapper for [Octax](https://github.com/riiswa/octax) CHIP-8 environments.
 
-    Octax stores the CHIP-8 display as `(width, height)`, so observations are
-    transposed to the usual channels-first image layout `(frame_skip, height, width)`.
-    This mirrors their GymnaxWrapper.
+    Octax stores its frames as `(frame_skip, width, height)`; observations are transposed
+    to the channels-last image layout `(height, width, frame_skip)`, as the other suites.
 
     **Arguments:**
 
@@ -27,19 +26,19 @@ class OctaxWrapper(Wrapper):
 
     @staticmethod
     def _to_image(obs):
-        """Transpose `(frame_skip, width, height)` frames to `(frame_skip, height, width)`."""
-        return obs.transpose(0, 2, 1)
+        """Transpose `(frame_skip, width, height)` frames to `(height, width, frame_skip)`."""
+        return obs.transpose(2, 1, 0)
 
     def reset(self, key: PRNGKeyArray) -> tuple[Observation, TEnvState]:
         state, obs, _info = self._env.reset(key)
-        return obs.transpose(0, 2, 1), state
+        return self._to_image(obs), state
 
     def step(self, key: PRNGKeyArray, state: Any, action: int) -> tuple[TimeStep, Any]:
         state_step, obs, reward, terminated, truncated, info = self._env.step(
             state, action
         )
         timestep_step = TimeStep(
-            observation=obs.transpose(0, 2, 1),
+            observation=self._to_image(obs),
             reward=reward,
             terminated=terminated,
             truncated=truncated,
@@ -51,7 +50,7 @@ class OctaxWrapper(Wrapper):
     @property
     def observation_space(self) -> Space:
         display = self._env.cached_reset_state.display  # (width, height)
-        shape = (self._env.frame_skip, *reversed(display.shape))
+        shape = (*reversed(display.shape), self._env.frame_skip)
         with jax.ensure_compile_time_eval():
             return Box(
                 low=np.zeros(shape, dtype=display.dtype),

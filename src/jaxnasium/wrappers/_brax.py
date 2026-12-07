@@ -5,7 +5,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import PRNGKeyArray
+from jaxtyping import Array, Int, PRNGKeyArray
 
 from jaxnasium._environment import Observation, TimeStep
 from jaxnasium._spaces import Box
@@ -20,7 +20,7 @@ def _state_obs(obs: Any) -> Any:
 
 class BraxWrapperState(eqx.Module):
     brax_env_state: Any  # The state of the Brax environment
-    timestep: int = 0
+    timestep: Int[Array, " "]
 
 
 class BraxWrapper(Wrapper):
@@ -48,7 +48,7 @@ class BraxWrapper(Wrapper):
 
     def reset(self, key: PRNGKeyArray) -> tuple[Observation, BraxWrapperState]:
         env_state = self._env.reset(key)
-        env_state = BraxWrapperState(brax_env_state=env_state, timestep=0)
+        env_state = BraxWrapperState(brax_env_state=env_state, timestep=jnp.asarray(0))
         return _state_obs(env_state.brax_env_state.obs), env_state
 
     def step(

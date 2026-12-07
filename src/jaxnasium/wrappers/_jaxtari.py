@@ -20,8 +20,8 @@ class JaxAtariWrapper(Wrapper):
     Wrapper for Jaxtari environments, using Jaxtari's own `AtariWrapper` followed by
     either its `PixelObsWrapper` or `ObjectCentricWrapper`.
 
-    Observations are 4 stacked frames: `(4, 84, 84)` grayscale pixels or a flat
-    `(4 * num_features,)` vector of object features.
+    Observations are 4 stacked frames: `(84, 84, 4)` grayscale pixels (the frames as
+    channels, channels last) or a flat `(4 * num_features,)` vector of object features.
 
     **Arguments:**
 
@@ -48,10 +48,10 @@ class JaxAtariWrapper(Wrapper):
 
     def _process_obs(self, obs):
         # in objects observation: (stack, features) -> flat vector;
-        # in pixels observation: (stack, H, W, 1) -> (stack, H, W)
+        # in pixels observation: (stack, H, W, 1) -> (H, W, stack)
         if self.observation_style == "objects":
             return obs.reshape(-1)
-        return obs[..., 0]
+        return jnp.moveaxis(obs[..., 0], 0, -1)
 
     def reset(self, key: PRNGKeyArray) -> tuple[Observation, TEnvState]:
         if jnp.issubdtype(key.dtype, jax.dtypes.prng_key):

@@ -42,7 +42,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
     exploration_fraction: float = eqx.field(static=True, default=0.3)
     """ Fraction of `total_timesteps` over which epsilon anneals from start to end. """
     gamma: float = 0.99
-    max_grad_norm: float | None = 10.0
+    max_grad_norm: float = 10.0
     q_lambda: float = 0.65
 
     total_timesteps: int = eqx.field(static=True, default=int(1e6))
@@ -64,28 +64,22 @@ class PQN(RLAlgorithm["PQNAgent"]):
     @property
     def learning_rate_schedule(self):
         return Schedule(
-            start=self.learning_rate_start,
-            end=self.learning_rate_end,
-            transition_steps=self.num_training_updates,
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
         )
 
     @property
     def epsilon_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         return Schedule(
-            start=self.epsilon_start,
-            end=self.epsilon_end,
-            transition_steps=max(
-                1, int(self.exploration_fraction * self.num_training_updates)
-            ),
+            self.epsilon_start,
+            self.epsilon_end,
+            max(1, int(self.exploration_fraction * self.num_training_updates)),
         )
 
     @property
     def optimizer(self):
         return optax.chain(
-            optax.clip_by_global_norm(self.max_grad_norm)
-            if self.max_grad_norm is not None
-            else optax.identity(),
+            optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=self.learning_rate_schedule, eps=1e-4),
         )
 
@@ -127,7 +121,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
             return runner_state, self.reduce_metrics_fn(metrics)
 
         runner_state = (agent, *warmup_state)
-        runner_state, metrics = jax.lax.scan(
+        runner_state, metrics = jym.filter_scan(
             train_step, runner_state, jnp.arange(self.num_iterations)
         )
         updated_agent = runner_state[0]
@@ -167,12 +161,6 @@ class PQN(RLAlgorithm["PQNAgent"]):
         )
         train_batch = replace(train_batch, return_=returns)
 
-        # (num_steps * num_envs, ...) > (batch_size, ...)
-        train_batch = jax.tree.map(
-            lambda x: x.reshape((self.batch_size,) + x.shape[2:]),
-            train_batch,
-        )
-
         # Update agent over multiple epochs x minibatches
         key, rng = jax.random.split(rng)
         agent = self._update_agent(key, agent, train_batch)
@@ -191,6 +179,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
             minibatch_rng=key,
             num_epochs=self.num_epochs,
             num_minibatches=self.num_minibatches,
+            n_batch_axis=2,  # (num_steps, num_envs, ...)
         )
         return agent
 
@@ -306,12 +295,6 @@ class PQNAgent(RLAgent):
     def get_value(self, observation: PyTree):
         observation = self.normalizer.normalize_obs(observation)
         return self.critic(observation)
-
-    def normalize_observation(self, observations: PyTree):
-        return self.normalizer.normalize_obs(observations)
-
-    def normalize_reward(self, rewards: PyTree):
-        return self.normalizer.normalize_reward(rewards)
 
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))

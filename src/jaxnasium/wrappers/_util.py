@@ -3,6 +3,7 @@ from typing import Any
 
 import equinox as eqx
 import jax
+import numpy as np
 from jaxtyping import PyTree
 
 from jaxnasium._environment import Observation
@@ -92,3 +93,13 @@ def gymnasium_to_jaxnasium_space(space: Any) -> Space | PyTree[Space]:
 
     # Convert pytrees of spaces
     return jax.tree.map(convert_single_space, space)
+
+
+def add_channel_axis_space(space: Box) -> Box:
+    """`space` with a channel axis appended to the end: `(H, W)` -> `(H, W, 1)`."""
+
+    def expand(bound):
+        return np.expand_dims(bound, -1) if np.ndim(bound) else bound
+
+    low, high = expand(space.low), expand(space.high)
+    return Box(low=low, high=high, shape=(*space.shape, 1), dtype=space.dtype)

@@ -109,9 +109,18 @@ def test_gather_actions_discrete_not_last_axis():
     q_values = jnp.array(
         [[[1.0, 0.1], [2.0, 0.2], [3.0, 0.3]], [[4.0, 0.4], [5.0, 0.5], [6.0, 0.6]]]
     )
-    actions = jnp.array([0, 2])
+    actions = jnp.array([[0, 0], [2, 2]])  # the values' shape without the action axis
     gathered = jym.tree.gather_actions(q_values, actions, axis=-2)
     assert jnp.array_equal(gathered, jnp.array([[1.0, 0.1], [6.0, 0.6]]))
+
+
+def test_gather_actions_raises_on_unmatched_leading_axis():
+    q_ensemble = jnp.arange(12.0).reshape(2, 2, 3)  # (ensemble, batch, actions)
+    actions = jnp.array([0, 2])
+    with pytest.raises(ValueError, match="do not match values of shape"):
+        jym.tree.gather_actions(q_ensemble, actions)
+    gathered = jax.vmap(lambda q: jym.tree.gather_actions(q, actions))(q_ensemble)
+    assert jnp.array_equal(gathered, jnp.array([[0.0, 5.0], [6.0, 11.0]]))
 
 
 def test_gather_actions_continuous_passthrough():

@@ -40,7 +40,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
     exploration_fraction: float = eqx.field(static=True, default=0.1)
     """ Fraction of `total_timesteps` over which epsilon anneals from start to end. """
     gamma: float = 0.99
-    max_grad_norm: float | None = 10.0
+    max_grad_norm: float = 10.0
     update_every: int = eqx.field(static=True, default=256)
     num_updates: int = eqx.field(static=True, default=8)
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
@@ -77,9 +77,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
     @property
     def optimizer(self):
         return optax.chain(
-            optax.clip_by_global_norm(self.max_grad_norm)
-            if self.max_grad_norm is not None
-            else optax.identity(),
+            optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=self.learning_rate_schedule, eps=1e-4),
         )
 
@@ -131,7 +129,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             return runner_state, self.reduce_metrics_fn(metrics)
 
         runner_state = (agent, buffer, *warmup_state)
-        runner_state, metrics = jax.lax.scan(
+        runner_state, metrics = jym.filter_scan(
             train_step, runner_state, jnp.arange(self.num_iterations)
         )
         updated_agent = runner_state[0]
@@ -175,7 +173,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             minibatch = minibatch.normalize(agent.normalizer)
             return (agent.update_params(minibatch), rng), None
 
-        (updated_agent, _), _ = jax.lax.scan(
+        (updated_agent, _), _ = jym.filter_scan(
             scan_fn, (agent, key), None, length=self.num_updates
         )
         return updated_agent
@@ -241,7 +239,7 @@ class DQNAgent(RLAgent):
             key=key,
             **trainer.critic_kwargs,
         )
-        self.critic_target = jax.tree.map(lambda x: x, self.critic)
+        self.critic_target = self.critic
 
         self.optimizer_state = trainer.optimizer.init(
             eqx.filter(self.critic, eqx.is_inexact_array)
@@ -274,12 +272,6 @@ class DQNAgent(RLAgent):
         observation = self.normalizer.normalize_obs(observation)
         return self.critic(observation)
 
-    def normalize_observation(self, observations: PyTree):
-        return self.normalizer.normalize_obs(observations)
-
-    def normalize_reward(self, rewards: PyTree):
-        return self.normalizer.normalize_reward(rewards)
-
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
 
@@ -307,11 +299,9 @@ class DQNAgent(RLAgent):
         )
         new_critic = eqx.apply_updates(self.critic, updates)
 
-        # update target policy
-        new_critic_target = jax.tree.map(
-            lambda x, y: (1 - trainer.tau) * x + trainer.tau * y,
-            self.critic_target,
-            new_critic,
+        # update target
+        new_critic_target = jym.filter_polyak_update(
+            new_critic, self.critic_target, trainer.tau
         )
 
         return self.replace(

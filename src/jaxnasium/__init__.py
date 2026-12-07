@@ -13,6 +13,10 @@ from ._environment import (
     EnvState as EnvState,
     TimeStep as TimeStep,
 )
+from ._filters import (
+    filter_polyak_update as filter_polyak_update,
+    filter_scan as filter_scan,
+)
 from ._spaces import (
     Box as Box,
     Discrete as Discrete,
@@ -25,6 +29,7 @@ from .wrappers import (
     DiscreteActionWrapper as DiscreteActionWrapper,
     FlattenActionSpaceWrapper as FlattenActionSpaceWrapper,
     FlattenObservationWrapper as FlattenObservationWrapper,
+    FrameStackConcatWrapper as FrameStackConcatWrapper,
     FrameStackWrapper as FrameStackWrapper,
     LogWrapper as LogWrapper,
     MetaParamsWrapper as MetaParamsWrapper,

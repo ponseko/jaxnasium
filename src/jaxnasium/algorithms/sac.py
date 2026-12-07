@@ -41,16 +41,6 @@ def _is_categorical_distribution(action_dist: distrax.Distribution) -> bool:
     return False
 
 
-def _unwrap_joint(action_dist):
-    if isinstance(action_dist, distrax.Joint):
-        return action_dist.distributions
-    return action_dist
-
-
-def _is_dist(x):
-    return isinstance(x, distrax.Distribution)
-
-
 class Alpha(eqx.Module):
     ent_coef: jnp.ndarray
 
@@ -81,7 +71,7 @@ class SAC(RLAlgorithm["SACAgent"]):
     learn_alpha: bool = eqx.field(static=True, default=True)
 
     gamma: float = 0.99
-    max_grad_norm: float | None = 10.0
+    max_grad_norm: float = 10.0
     update_every: int = eqx.field(static=True, default=128)
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
     warmup_steps: int = eqx.field(static=True, default=10_000)
@@ -116,34 +106,33 @@ class SAC(RLAlgorithm["SACAgent"]):
         )
 
     @property
-    def optimizer(self):
-        def _create_optimizer(lr_schedule: Schedule):
-            return optax.chain(
-                optax.clip_by_global_norm(self.max_grad_norm)
-                if self.max_grad_norm is not None
-                else optax.identity(),
-                optax.adam(learning_rate=lr_schedule, eps=1e-4),
-            )
-
-        actor_schedule = Schedule(
-            self.learning_rate_actor_start,
-            self.learning_rate_actor_end,
-            self.num_training_updates_actor,
-        )
-        critics_schedule = Schedule(
-            self.learning_rate_critics_start,
-            self.learning_rate_critics_end,
-            self.num_training_updates_critics,
-        )
-        alpha_schedule = Schedule(
-            self.learning_rate_alpha_start,
-            self.learning_rate_alpha_end,
-            self.num_training_updates_alpha,
-        )
+    def learning_rate_schedule(self):
         return {
-            "actor": _create_optimizer(actor_schedule),
-            "critics": _create_optimizer(critics_schedule),
-            "alpha": _create_optimizer(alpha_schedule),
+            "actor": Schedule(
+                self.learning_rate_actor_start,
+                self.learning_rate_actor_end,
+                self.num_training_updates_actor,
+            ),
+            "critics": Schedule(
+                self.learning_rate_critics_start,
+                self.learning_rate_critics_end,
+                self.num_training_updates_critics,
+            ),
+            "alpha": Schedule(
+                self.learning_rate_alpha_start,
+                self.learning_rate_alpha_end,
+                self.num_training_updates_alpha,
+            ),
+        }
+
+    @property
+    def optimizer(self):
+        return {
+            name: optax.chain(
+                optax.clip_by_global_norm(self.max_grad_norm),
+                optax.adam(learning_rate=schedule, eps=1e-4),
+            )
+            for name, schedule in self.learning_rate_schedule.items()
         }
 
     @property
@@ -201,7 +190,7 @@ class SAC(RLAlgorithm["SACAgent"]):
             return runner_state, self.reduce_metrics_fn(metrics)
 
         runner_state = (agent, buffer, *warmup_state)
-        runner_state, metrics = jax.lax.scan(
+        runner_state, metrics = jym.filter_scan(
             train_step, runner_state, jnp.arange(self.num_iterations)
         )
         updated_agent = runner_state[0]
@@ -286,7 +275,7 @@ class SAC(RLAlgorithm["SACAgent"]):
                 agent = update_fn(agent, update_step_key, minibatch)
                 return (agent, rng), None
 
-            (updated_agent, _), _ = jax.lax.scan(
+            (updated_agent, _), _ = jym.filter_scan(
                 scan_fn, (agent, update_key), None, length=num_updates
             )
             return updated_agent
@@ -344,7 +333,7 @@ class SACAgent(RLAgent):
             **actor_kwargs,
         )
         ensamble_critics_keys = jax.random.split(critics_key, 2)  # 2 critics
-        self.critics = jax.vmap(
+        self.critics = eqx.filter_vmap(
             lambda key: QValueNetwork(
                 env.observation_space,
                 env.action_space,
@@ -353,7 +342,7 @@ class SACAgent(RLAgent):
             )
         )(ensamble_critics_keys)
 
-        self.critics_target = jax.tree.map(lambda x: x, self.critics)
+        self.critics_target = self.critics
         self.alpha = Alpha(jnp.log(trainer.init_alpha))
 
         self.optimizer_state = jym.tree.map_one_level(
@@ -386,12 +375,6 @@ class SACAgent(RLAgent):
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
 
-    def normalize_observation(self, observations: PyTree):
-        return self.normalizer.normalize_obs(observations)
-
-    def normalize_reward(self, rewards: PyTree):
-        return self.normalizer.normalize_reward(rewards)
-
     def _compute_soft_target(self, action_dist, q, action_log_prob=None):
         if _is_categorical_distribution(action_dist):
             # For discrete, we take a simple average over the ensamble (no min trick).
@@ -411,10 +394,8 @@ class SACAgent(RLAgent):
         @eqx.filter_grad
         def __sac_actor_loss(params, train_batch: Transition):
             action_dist = jax.vmap(params)(train_batch.observation)
-            action_dist = _unwrap_joint(action_dist)
-            keys = jym.tree.split_key_like(key, action_dist, is_leaf=_is_dist)
             action, action_log_prob = jym.tree.map_distribution(
-                lambda d, k: d.sample_and_log_prob(seed=k), action_dist, keys
+                lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
             )
             q = ensambled_vmap(self.critics, train_batch.observation, action)
             target = jym.tree.map_distribution(
@@ -448,10 +429,8 @@ class SACAgent(RLAgent):
         trainer = self.trainer
 
         action_dist = jax.vmap(self.actor)(batch.next_observation)
-        action_dist = _unwrap_joint(action_dist)
-        keys = jym.tree.split_key_like(key, action_dist, is_leaf=_is_dist)
         action, action_log_prob = jym.tree.map_distribution(
-            lambda d, k: d.sample_and_log_prob(seed=k), action_dist, keys
+            lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
         )
         q = ensambled_vmap(self.critics_target, batch.next_observation, action)
         target = jym.tree.map_distribution(
@@ -459,7 +438,9 @@ class SACAgent(RLAgent):
         )
         target = jym.tree.batch_mean(target)
         q_target = batch.reward + (1.0 - batch.terminated) * trainer.gamma * target
-        grads = jax.vmap(__sac_qnet_loss, in_axes=(0, None))(self.critics, batch)
+        grads = eqx.filter_vmap(__sac_qnet_loss, in_axes=(eqx.if_array(0), None))(
+            self.critics, batch
+        )
         updates, optimizer_state = trainer.optimizer["critics"].update(
             grads,
             self.optimizer_state["critics"],
@@ -467,10 +448,9 @@ class SACAgent(RLAgent):
         )
         new_critics = eqx.apply_updates(self.critics, updates)
 
-        new_critics_target = jax.tree.map(
-            lambda x, y: (1 - trainer.tau) * x + trainer.tau * y,
-            self.critics_target,
-            new_critics,
+        # update target
+        new_critics_target = jym.filter_polyak_update(
+            new_critics, self.critics_target, trainer.tau
         )
         optimizer_state = {**self.optimizer_state, "critics": optimizer_state}
         return self.replace(

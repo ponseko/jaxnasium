@@ -9,6 +9,7 @@ from _proxy_test_envs import (
     make_proxy_env,
     obs_box_vector,
     obs_dict_flat,
+    obs_dict_vector_and_image,
     obs_discrete_scalar,
     observation_arrays,
 )
@@ -728,6 +729,36 @@ def test_frame_stack_wrapper_under_vec_env():
     single_shape = env.observation_space.shape
     assert obs.shape == (NUM_ENVS, 4, *single_shape)
     assert timestep.observation.shape == (NUM_ENVS, 4, *single_shape)
+
+
+@pytest.mark.parametrize("obs_fn", [obs_dict_vector_and_image, obs_discrete_scalar])
+def test_frame_stack_concat_wrapper(obs_fn):
+    env, num_frames = make_proxy_env(obs_fn), 3
+    stacked_env = jym.FrameStackWrapper(env, num_frames=num_frames)
+    concat_env = jym.FrameStackConcatWrapper(env, num_frames=num_frames)
+
+    stacked_obs, stacked_state = stacked_env.reset(SEED)
+    concat_obs, concat_state = concat_env.reset(SEED)
+    action = env.sample_action(SEED)
+    stacked_obs = stacked_env.step(SEED, stacked_state, action)[0].observation
+    concat_obs = concat_env.step(SEED, concat_state, action)[0].observation
+
+    orig_spaces = observation_arrays(env.observation_space)
+    spaces = observation_arrays(concat_env.observation_space)
+    for orig, stacked, concat, space in zip(
+        orig_spaces,
+        observation_arrays(stacked_obs),
+        observation_arrays(concat_obs),
+        spaces,
+    ):
+        assert concat.shape == space.shape
+        if orig.shape == ():
+            assert jnp.array_equal(concat, stacked)
+            continue
+        d = orig.shape[-1]
+        assert concat.shape == (*orig.shape[:-1], num_frames * d)
+        for f in range(num_frames):
+            assert jnp.array_equal(concat[..., f * d : (f + 1) * d], stacked[f])
 
 
 def test_frame_stack_wrapper_rejects_vectorized_env():

@@ -5,6 +5,8 @@ from typing import TypeVar
 import jax
 from jaxtyping import PRNGKeyArray
 
+from jaxnasium import filter_scan
+
 from ._transition import Transition
 
 Carry = TypeVar("Carry")
@@ -19,10 +21,12 @@ def scan_minibatch_epoch(
     minibatch_rng: PRNGKeyArray,
     num_epochs: int,
     num_minibatches: int,
+    n_batch_axis: int = 1,
     unroll: int | bool | tuple[int | bool, int | bool] = (False, False),
 ):
     """
-    A simple double `jax.lax.scan` loop over num_epochs x num_minibatches.
+    A simple double `jym.filter_scan` (Equinox style filtered `jax.lax.scan`)
+    loop over num_epochs x num_minibatches.
 
     Each epoch reshuffles the `xs_batch` into `num_minibatches`.
     Follows the same pattern as `jax.lax.scan`, but has a nested loop.
@@ -35,18 +39,23 @@ def scan_minibatch_epoch(
     - `key`: A PRNG key for shuffling the data when using epochs or minibatches.
     - `num_epochs`: Number of epochs in the batch.
     - `num_minibatches`: Number of minibatches in the batch.
+    - `n_batch_axis`: Number of leading batch axes of `xs_batch` that are flattened into one
+        before shuffling, e.g. 2 for a `(num_steps, num_envs, ...)` rollout. If the batch
+        does not divide into `num_minibatches`, the remainder is dropped (with a warning).
     - `unroll`: Unroll for both scans. Can be a tuple, where the the first element
         is the outer (epoch) scan and the second element is the inner (minibatch) scan.
     """
 
     def _inner(carry: Carry, key: PRNGKeyArray):
-        minibatches = xs_batch.make_minibatches(key, num_minibatches)
+        minibatches = xs_batch.make_minibatches(
+            key, num_minibatches, n_batch_axis=n_batch_axis
+        )
         inner_unroll = unroll if isinstance(unroll, int) else unroll[1]
-        return jax.lax.scan(f, carry, minibatches, unroll=inner_unroll)
+        return filter_scan(f, carry, minibatches, unroll=inner_unroll)
 
     keys = jax.random.split(minibatch_rng, num_epochs)
     outer_unroll = unroll if isinstance(unroll, int) else unroll[0]
-    return jax.lax.scan(_inner, init, keys, unroll=outer_unroll)
+    return filter_scan(_inner, init, keys, unroll=outer_unroll)
 
 
 def scan_transitions(

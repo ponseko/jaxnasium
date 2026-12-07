@@ -5,7 +5,7 @@ from typing import Self
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float, PRNGKeyArray
+from jaxtyping import Array, Float, Int, PRNGKeyArray
 
 import jaxnasium as jym
 
@@ -41,8 +41,8 @@ class TransitionBuffer(eqx.Module):
     """
 
     data: Transition
-    insert_position: int
-    size: int
+    insert_position: Int[Array, ""]
+    size: Int[Array, ""]
     max_size: int = eqx.field(static=True)
     max_size_per_env: int = eqx.field(static=True)
     sample_batch_size: int = eqx.field(static=True)
@@ -74,10 +74,10 @@ class TransitionBuffer(eqx.Module):
         n_steps: int = 1,
         **kwargs,
     ):
-        self.insert_position = 0
+        self.insert_position = jnp.asarray(0)
         self.max_size = max_size
         self.sample_batch_size = sample_batch_size
-        self.size = 0
+        self.size = jnp.asarray(0)
         self.vectorized_env = vectorized_env
         self.n_steps = n_steps
         if kwargs.get("num_batch_axes", False):

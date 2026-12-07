@@ -30,6 +30,8 @@ env = jym.LogWrapper(env)
 
 ::: jaxnasium.FrameStackWrapper
 
+::: jaxnasium.FrameStackConcatWrapper
+
 ::: jaxnasium.TransformRewardWrapper
 
 ::: jaxnasium.ScaleRewardWrapper

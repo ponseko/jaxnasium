@@ -1,6 +1,7 @@
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -15,8 +16,23 @@ from jaxnasium._environment import (
 from jaxnasium._spaces import Box, Discrete, MultiDiscrete
 from jaxnasium._types import AgentObservation
 
-from ._util import gymnasium_to_jaxnasium_space
+from ._util import add_channel_axis_space, gymnasium_to_jaxnasium_space
 from ._wrappers import Wrapper
+
+# envs (and their observation fields) with spatial observations without a channel axis (e.g. `(H, W)`),
+# the wrapper will add the channel axis as the last dimension (`(H, W, 1)`).
+_SPATIAL_FIELDS = {
+    "Cleaner": ("grid",),
+    "Connector": ("grid",),
+    "FlatPack": ("grid",),
+    "Game2048": ("board",),
+    "Maze": ("walls",),
+    "Minesweeper": ("board",),
+    "PacMan": ("grid",),
+    "SlidingTilePuzzle": ("puzzle",),
+    "Sudoku": ("board",),
+    "Tetris": ("grid",),
+}
 
 
 def _with_action_mask(obs: dict) -> Any:
@@ -47,12 +63,14 @@ class JumanjiWrapper(Wrapper):
 
     _env: Any
     _num_agents: int  # 0 for single-agent envs
+    _spatial_fields: tuple[str, ...] = eqx.field(static=True)
 
     def __init__(self, env: Any):
         from jumanji.wrappers import AutoResetWrapper  # type: ignore
 
         self._env = AutoResetWrapper(env, next_obs_in_extras=True)
         self._num_agents = int(getattr(env, "num_agents", 0))
+        self._spatial_fields = _SPATIAL_FIELDS.get(type(env).__name__, ())
 
     @property
     def multi_agent(self) -> bool:
@@ -91,6 +109,10 @@ class JumanjiWrapper(Wrapper):
 
         if isinstance(obs, tuple) and hasattr(obs, "_asdict"):  # NamedTuple
             obs = convert_jumanji_obs_to_dict(obs)
+            obs = {
+                k: v[..., None] if k in self._spatial_fields else v
+                for k, v in obs.items()
+            }
             if self._num_agents:
                 return self._per_agent(obs, lambda x, i: x[i])
             return _with_action_mask(obs)
@@ -169,6 +191,10 @@ class JumanjiWrapper(Wrapper):
             space = jumanji_specs_to_gym_spaces(space)
         space = self.__convert_gymnasium_space_to_dict(space)
         space = gymnasium_to_jaxnasium_space(space)
+        space = {
+            k: add_channel_axis_space(v) if k in self._spatial_fields else v
+            for k, v in space.items()  # type: ignore
+        }
         if self._num_agents:
             return self._per_agent(space, _agent_space)  # type: ignore
         return _with_action_mask(space)  # type: ignore

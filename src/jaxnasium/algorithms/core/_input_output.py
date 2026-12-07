@@ -204,9 +204,9 @@ class PyTreeObsSpaceNetwork(eqx.Module):
 
         # Infer the output feature size
         dummy_obs = jax.tree.map(lambda o: jnp.zeros(o.shape), original_obs_space)
-        self.out_features = jax.eval_shape(_infer_out_features, self, dummy_obs).shape[
-            0
-        ]
+        self.out_features = eqx.filter_eval_shape(
+            _infer_out_features, self, dummy_obs
+        ).shape[0]
 
     def __call__(self, x, *, key: PRNGKeyArray | None = None):
         x = jax.tree.map(lambda x: jnp.asarray(x, dtype=jnp.float32), x)

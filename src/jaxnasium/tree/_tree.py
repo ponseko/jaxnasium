@@ -75,7 +75,7 @@ def tree_map_one_level(fn: Callable, tree, *rest):
     return jax.tree.map(fn, tree, *rest, is_leaf=_is_child_of(tree))
 
 
-def tree_map_distribution(fn: Callable, tree, *rest):
+def tree_map_distribution(fn: Callable, tree, *rest, key=None):
     """Map a function with `distrax.Distribution` instances marked as leaves.
     Additionally, if one of the inputs is a `DistraxContainer`, the function
     is applied to the `distribution` attribute of the `DistraxContainer`.
@@ -85,6 +85,8 @@ def tree_map_distribution(fn: Callable, tree, *rest):
     - `fn`: A function to map over the pytree.
     - `tree`: A pytree.
     - `*rest`: Additional pytrees to map over.
+    - `key`: (PRNGKey) If given, split into one key per distribution, which is passed
+        to `fn` as its last argument. (e.g. `lambda d, k: d.sample(seed=k)`).
     """
     try:
         import distrax
@@ -92,7 +94,7 @@ def tree_map_distribution(fn: Callable, tree, *rest):
         from jaxnasium.algorithms.core._distributions import DistraxContainer
     except ImportError:
         raise ImportError(
-            "jaxnasium.algorithms is required for `jaxnasium.tree.map_distributions()`. Please install  `pip install jaxnasium[algs]`."
+            "jaxnasium.algorithms is required for `jaxnasium.tree.map_distribution()`. Please install  `pip install jaxnasium[algs]`."
         )
 
     if isinstance(tree, DistraxContainer):
@@ -105,6 +107,8 @@ def tree_map_distribution(fn: Callable, tree, *rest):
     rest = tuple(r.distributions if isinstance(r, distrax.Joint) else r for r in rest)
 
     is_dist = lambda x: isinstance(x, distrax.Distribution)
+    if key is not None:
+        rest = (*rest, tree_split_key_like(key, tree, is_leaf=is_dist))
     result = jax.tree.map(fn, tree, *rest, is_leaf=is_dist)
 
     # e.g. sample_and_log_prob returns a (sample, log_prob) tuple,
@@ -287,10 +291,14 @@ def tree_gather_actions(tree: PyTree, actions: PyTree, axis=-1):
     is then returned as is. This is also infered when the indices are floating
     point indices.
 
+    The (integer) actions must have the shape of the values without the action axis,
+    e.g. values `(batch, num_actions)` with actions `(batch,)`, or the same number of
+    dimensions with a size-1 action axis. `jax.vmap` for extra axes.
+
     **Arguments**:
         tree: Array or Pytree of arrays.
-        actions: Array or same-structure Pytree of arrays as `tree`. The final axis of
-        `actions` must contain elements that are valid indices for the corresponding arrays in `tree`.
+        actions: Array or same-structure Pytree of arrays as `tree`, holding valid indices
+        into the action axis of the corresponding arrays in `tree`.
         axis: The axis on which the actions live on each leaf within the tree.
     """
 
@@ -300,7 +308,14 @@ def tree_gather_actions(tree: PyTree, actions: PyTree, axis=-1):
         indices = jnp.asarray(indices)
         if jnp.isdtype(indices.dtype, "real floating"):
             return arr
-        indices = jnp.reshape(indices, indices.shape + (1,) * (arr.ndim - indices.ndim))
+        if indices.ndim == arr.ndim - 1:
+            indices = jnp.expand_dims(indices, axis)
+        elif indices.ndim != arr.ndim:
+            raise ValueError(
+                f"Action indices of shape {indices.shape} do not match values of shape "
+                f"{arr.shape}: expected the values' shape without the action axis "
+                f"(axis={axis}). For (e.g.) an ensemble axis, vmap over it."
+            )
         return jnp.take_along_axis(arr, indices, axis=axis).squeeze(axis)
 
     return jax.tree.map(gather_actions, tree, actions)

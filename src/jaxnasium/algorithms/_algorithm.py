@@ -120,6 +120,8 @@ class RLAlgorithm(eqx.Module, Generic[TAgent]):
             self.reduce_metrics_fn = mean_episode_returns
         elif self.reduce_metrics_fn is None:
             self.reduce_metrics_fn = _identity
+        if getattr(self, "max_grad_norm", 0.0) is None:
+            self.max_grad_norm = float("inf")  # backwards compat
 
     def __check_init__(self):
         if self.log_function is None:
