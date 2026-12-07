@@ -143,14 +143,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
         agent = agent.update_normalizer(trajectory_batch)
 
         # Calculate GAE and returns, add to trajectory batch
-        _, (advantages, returns) = (
-            train_batch.scan(  # We can use a normal scan, but this custom scan automatically handles multi-agent scenarios
-                lambda gae, transition: self._compute_gae_scan(gae, transition),
-                jnp.zeros(self.num_envs),
-                reverse=True,
-                unroll=8,
-            )
-        )
+        advantages, returns = agent.compute_gae(train_batch)
         train_batch = replace(train_batch, advantage=advantages, return_=returns)
 
         # Update agent over multiple epochs x minibatches
@@ -223,22 +216,6 @@ class PPO(RLAlgorithm["PPOAgent"]):
 
         return rollout_state, trajectory_batch
 
-    def _compute_gae_scan(self, gae, transition: Transition):
-        assert transition.value is not None
-        assert transition.next_value is not None
-
-        # No bootstrap on terminated
-        delta = (
-            transition.reward
-            + self.gamma * transition.next_value * (1 - transition.terminated)
-            - transition.value
-        )
-
-        # But cut off on any done (terminated or truncated)
-        done = jnp.logical_or(transition.terminated, transition.truncated)
-        gae = delta + self.gamma * self.gae_lambda * (1 - done) * gae
-        return gae, (gae, gae + transition.value)
-
 
 class PPOAgent(RLAgent):
     trainer: PPO
@@ -296,6 +273,30 @@ class PPOAgent(RLAgent):
 
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
+
+    def compute_gae(self, batch: Transition) -> tuple[Array, Array]:
+        trainer = self.trainer
+
+        def _gae_scan(gae, transition: Transition):
+            assert transition.value is not None
+            assert transition.next_value is not None
+
+            # No bootstrap on terminated
+            delta = (
+                transition.reward
+                + trainer.gamma * transition.next_value * (1 - transition.terminated)
+                - transition.value
+            )
+
+            # But cut off on any done (terminated or truncated)
+            done = jnp.logical_or(transition.terminated, transition.truncated)
+            gae = delta + trainer.gamma * trainer.gae_lambda * (1 - done) * gae
+            return gae, (gae, gae + transition.value)
+
+        _, (advantages, returns) = jax.lax.scan(
+            _gae_scan, jnp.zeros(trainer.num_envs), batch, reverse=True, unroll=8
+        )
+        return advantages, returns
 
     def update_params(self, batch: Transition):
         @eqx.filter_grad

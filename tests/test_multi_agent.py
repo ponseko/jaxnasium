@@ -1,6 +1,7 @@
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import pytest
 from _proxy_test_envs import (
     make_proxy_env,
     obs_ma_dict_heterogeneous,
@@ -9,7 +10,7 @@ from _proxy_test_envs import (
 from jaxtyping import Array
 
 from jaxnasium import AgentObservation
-from jaxnasium.algorithms import DQN
+from jaxnasium.algorithms import DQN, PPO, PQN
 from jaxnasium.algorithms.core import Transition, _multi_agent
 from jaxnasium.algorithms.core._multi_agent import MultiAgentWrapper, map_multi_agent
 from jaxnasium.algorithms.dqn import DQNAgent
@@ -28,6 +29,26 @@ SMALL_DQN = {
     "num_envs": 4,
     "batch_size": 16,
     "replay_buffer_size": 64,
+    "warmup_steps": 16,
+    "log_function": None,
+}
+
+SMALL_PPO = {
+    "total_timesteps": 64,
+    "num_envs": 4,
+    "num_steps": 8,
+    "num_minibatches": 2,
+    "num_epochs": 2,
+    "warmup_steps": 16,
+    "log_function": None,
+}
+
+SMALL_PQN = {
+    "total_timesteps": 64,
+    "num_envs": 4,
+    "num_steps": 8,
+    "num_minibatches": 2,
+    "num_epochs": 2,
     "warmup_steps": 16,
     "log_function": None,
 }
@@ -232,6 +253,50 @@ def test_per_agent_hyperparameters_reach_each_agent():
     assert {k: a.trainer.gamma for k, a in agent.agents.items()} == gamma
     # the team trainer keeps what the user configured, unsplit
     assert agent.trainer.gamma == gamma
+
+
+@pytest.mark.parametrize(
+    "alg_cls, config, extra_per_agent",
+    [
+        (PPO, SMALL_PPO, {"gae_lambda": {"agent_0": 0.95, "agent_1": 0.5}}),
+        (PQN, SMALL_PQN, {"q_lambda": {"agent_0": 0.8, "agent_1": 0.3}}),
+    ],
+)
+def test_per_agent_gamma_and_lambda_train_for_ppo_and_pqn(
+    alg_cls, config, extra_per_agent
+):
+    """Regression test: PPO GAE and PQN Q(lambda) must read per-agent gamma/lambda
+    from each agent's own trainer rather than the unsplit team trainer."""
+    gamma = {"agent_0": 0.99, "agent_1": 0.5}
+    agent, _ = alg_cls(gamma=gamma, **extra_per_agent, **config).train(SEED, _ma_env())
+
+    assert isinstance(agent, MultiAgentWrapper)
+    assert {k: a.trainer.gamma for k, a in agent.agents.items()} == gamma
+    assert agent.trainer.gamma == gamma
+    for leaf in jax.tree.leaves(eqx.filter(agent, eqx.is_array)):
+        assert jnp.all(jnp.isfinite(leaf))
+
+
+@pytest.mark.parametrize(
+    "alg_cls, config",
+    [
+        (PPO, SMALL_PPO),
+        (PQN, SMALL_PQN),
+    ],
+)
+def test_uniform_per_agent_gamma_matches_scalar_for_ppo_and_pqn(alg_cls, config):
+    """A uniform per-agent gamma dict must give the same trained parameters as a scalar gamma."""
+    env = _ma_env()
+    scalar_agent, _ = alg_cls(gamma=0.95, **config).train(SEED, env)
+    dict_agent, _ = alg_cls(gamma={"agent_0": 0.95, "agent_1": 0.95}, **config).train(
+        SEED, env
+    )
+
+    scalar_leaves = jax.tree.leaves(eqx.filter(scalar_agent, eqx.is_array))
+    dict_leaves = jax.tree.leaves(eqx.filter(dict_agent, eqx.is_array))
+    assert len(scalar_leaves) == len(dict_leaves)
+    for a, b in zip(scalar_leaves, dict_leaves, strict=True):
+        assert jnp.array_equal(a, b)
 
 
 class CountingDQNAgent(DQNAgent):
