@@ -59,7 +59,8 @@ class JaxMARLWrapper(Wrapper):
     def step(
         self, key: PRNGKeyArray, state: Any, action: float
     ) -> tuple[TimeStep, Any]:
-        obs, state_step, reward, done, info = self._env.step(key, state, action)
+        step_key, reset_key = jax.random.split(key)
+        obs, state_step, reward, done, info = self._env.step(step_key, state, action)
 
         # No truncation in JaxMARL (?)
         info["JAXMARL_ORIG_DONE"] = done
@@ -91,7 +92,7 @@ class JaxMARLWrapper(Wrapper):
             truncated=truncated,
             info=info,
         )
-        timestep, state = self.auto_reset(key, timestep_step, state_step)
+        timestep, state = self.auto_reset(reset_key, timestep_step, state_step)
         return timestep, state
 
     @property
