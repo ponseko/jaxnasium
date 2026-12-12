@@ -325,3 +325,20 @@ def test_valid_indices_infer_next_obs_keeps_truncated_when_terminated() -> None:
     buffer = buffer.insert(multi)
     valid = buffer._get_flat_valid_start_indices(with_next_obs=True).reshape(length, 2)
     assert not jnp.any(valid[3])
+
+
+def test_per_sample_no_nan_weights_when_batch_exceeds_valid_entries() -> None:
+    # 1 step x 2 envs = 2 valid entries, while sample_batch_size = 6 without replacement
+    transition, _ = _make_single_and_multi_agent_transition(1, num_envs=2)
+    buffer = PrioritizedTransitionBuffer(
+        max_size=16,
+        sample_batch_size=6,
+        data_sample=transition,
+    )
+    buffer = buffer.insert(transition)
+
+    batch = buffer.sample(jax.random.PRNGKey(0), with_replacement=False)
+    assert batch.PER_weight is not None
+    assert jnp.all(jnp.isfinite(batch.PER_weight))
+    assert jnp.sum(batch.PER_weight > 0) == 2
+    assert jnp.sum(batch.PER_weight == 0) == 4

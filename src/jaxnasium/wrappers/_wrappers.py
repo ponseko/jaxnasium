@@ -182,6 +182,17 @@ class VecEnvWrapper(Wrapper):
         return timestep, state
 
 
+def _check_not_vectorized(env: Environment, wrapper_name: str) -> None:
+    """Guard for wrappers that operate on unbatched (single-environment) leaves."""
+    vectorized_gymnasium = is_wrapped(env, "GymnasiumWrapper") and (
+        getattr(env, "_internal_num_envs", None) is not None
+    )
+    if is_wrapped(env, VecEnvWrapper) or vectorized_gymnasium:
+        raise ValueError(
+            f"{wrapper_name} must be applied before vectorization (`VecEnvWrapper`)."
+        )
+
+
 class LogEnvState(eqx.Module, Generic[TEnvState]):
     env_state: TEnvState
     episode_returns: float | Array
@@ -268,11 +279,13 @@ class LogWrapper(Wrapper):
             ),
             timestep=state.timestep + 1,
         )
-        info = timestep.info
-        info["returned_episode_returns"] = state.returned_episode_returns
-        info["returned_episode_lengths"] = state.returned_episode_lengths
-        info["timestep"] = jnp.full(jnp.shape(done), state.timestep)
-        info["returned_episode"] = done
+        info = {
+            **timestep.info,
+            "returned_episode_returns": state.returned_episode_returns,
+            "returned_episode_lengths": state.returned_episode_lengths,
+            "timestep": jnp.full(jnp.shape(done), state.timestep),
+            "returned_episode": done,
+        }
         return timestep._replace(info=info), state
 
     def _flat_reward(self, rewards: float | PyTree[float]):
@@ -300,7 +313,7 @@ class NormalizeVecObsWrapper(Wrapper):
     def __check_init__(self):
         if not is_wrapped(self._env, VecEnvWrapper):
             raise ValueError(
-                "NormalizeVecReward wrapper must wrapped around a `VecEnvWrapper`.\n"
+                "NormalizeVecObsWrapper must be wrapped around a `VecEnvWrapper`.\n"
                 " Please wrap the environment with `VecEnvWrapper` first."
             )
 
@@ -392,7 +405,7 @@ class NormalizeVecRewardWrapper(Wrapper):
     def __check_init__(self):
         if not is_wrapped(self._env, VecEnvWrapper):
             raise ValueError(
-                "NormalizeVecReward wrapper must wrapped around a `VecEnvWrapper`.\n"
+                "NormalizeVecRewardWrapper must be wrapped around a `VecEnvWrapper`.\n"
                 " Please wrap the environment with `VecEnvWrapper` first."
             )
 
@@ -402,10 +415,10 @@ class NormalizeVecRewardWrapper(Wrapper):
         num_agents = self._env.agent_structure.num_leaves
         state = NormalizeVecRewState(
             env_state=env_state,
-            mean=jnp.zeros(num_agents).squeeze(),
-            var=jnp.ones(num_agents).squeeze(),
+            mean=jnp.zeros((num_agents,)),
+            var=jnp.ones((num_agents,)),
             count=jnp.asarray(1e-4),
-            return_val=jnp.zeros((num_agents, batch_count)).squeeze(),
+            return_val=jnp.zeros((num_agents, batch_count)),
         )
 
         return obs, state
@@ -420,11 +433,13 @@ class NormalizeVecRewardWrapper(Wrapper):
             key, state.env_state, action
         )
 
-        # get the rewards as a single matrix -- reconstruct later
-        reward, reward_structure = jax.tree.flatten(reward)
-        reward = jnp.array(reward).squeeze()
-        done = jnp.logical_or(terminated, truncated)  # TODO ?
-        return_val = state.return_val * self.gamma * (1 - done) + reward
+        # Stack rewards to (num_agents, batch_count) -- reconstruct PyTree later
+        reward_leaves, reward_structure = jax.tree.flatten(reward)
+        reward_arr = jnp.stack(reward_leaves)
+        done = jnp.stack(
+            jax.tree.leaves(jax.tree.map(jnp.logical_or, terminated, truncated))
+        )
+        return_val = state.return_val * self.gamma * (1 - done) + reward_arr
 
         batch_mean = jnp.mean(return_val, axis=-1)
         batch_var = jnp.var(return_val, axis=-1)
@@ -448,11 +463,8 @@ class NormalizeVecRewardWrapper(Wrapper):
             return_val=return_val,
         )
 
-        if np.any(self._env.multi_agent):  # type: ignore[reportGeneralTypeIssues]
-            reward = reward / jnp.sqrt(jnp.expand_dims(state.var, axis=-1) + 1e-8)
-            reward = jax.tree.unflatten(reward_structure, reward)
-        else:
-            reward = reward / jnp.sqrt(state.var + 1e-8)
+        reward_arr = reward_arr / jnp.sqrt(state.var[:, None] + 1e-8)
+        reward = jax.tree.unflatten(reward_structure, reward_arr)
 
         return TimeStep(obs, reward, terminated, truncated, info), state
 
@@ -553,6 +565,9 @@ class FlattenObservationWrapper(TransformObservationWrapper):
 
     def __init__(self, env: Environment):
         super().__init__(env, _flatten, _flatten_space)
+
+    def __check_init__(self):
+        _check_not_vectorized(self._env, self.__class__.__name__)
 
 
 class TransformRewardWrapper(Wrapper):
@@ -685,6 +700,9 @@ class DiscreteActionWrapper(TransformActionWrapper):
         )
         self.num_actions = num_actions
 
+    def __check_init__(self):
+        _check_not_vectorized(self._env, self.__class__.__name__)
+
 
 class MetaParamsWrapper(Wrapper):
     """Adds params as to the `step` and `reset` signature similar to Gymnax"""
@@ -796,6 +814,7 @@ class FlattenActionSpaceWrapper(Wrapper):
     """
 
     def __check_init__(self):
+        _check_not_vectorized(self._env, self.__class__.__name__)
         n = max(space.n for space in jax.tree.leaves(self.action_space))  # per agent
         logger.info(f"Flattened action space {self._env.action_space} to {n} actions.")
         if n > 100_000:
@@ -1018,6 +1037,7 @@ class StackActionSpaceWrapper(Wrapper):
         )
 
     def __check_init__(self):
+        _check_not_vectorized(self._env, self.__class__.__name__)
         stacks = self._per_agent(_stacks_anything, self._env.action_space)
         if not any(jax.tree.leaves(stacks)):
             logger.warning(
@@ -1152,14 +1172,7 @@ class FrameStackWrapper(Wrapper):
     def __check_init__(self):
         if self.num_frames < 1:
             raise ValueError(f"num_frames must be at least 1, got {self.num_frames}")
-        vectorized_gymnasium = is_wrapped(self._env, "GymnasiumWrapper") and (
-            getattr(self._env, "_internal_num_envs", None) is not None
-        )
-        if is_wrapped(self._env, VecEnvWrapper) or vectorized_gymnasium:
-            raise ValueError(
-                "FrameStackWrapper must be applied before vectorization, as it stacks "
-                "along the leading axis of a single environment's observation."
-            )
+        _check_not_vectorized(self._env, self.__class__.__name__)
 
     def reset(self, key: PRNGKeyArray) -> tuple[Observation, FrameStackState]:
         obs, env_state = self._env.reset(key)

@@ -225,3 +225,34 @@ def test_running_statistics_incremental_matches_single_batch():
 
     assert jnp.allclose(single.mean, incremental.mean, atol=1e-4)
     assert jnp.allclose(single.std, incremental.std, atol=1e-4)
+
+
+def test_normalize_obs_validates_trailing_shape():
+    normalizer = Normalizer(
+        dummy_obs=jnp.zeros((4,)), normalize_obs=True, normalize_rew=False
+    )
+    assert normalizer.normalize_obs(jnp.ones((4,))).shape == (4,)
+    assert normalizer.normalize_obs(jnp.ones((8, 4))).shape == (8, 4)
+    assert normalizer.normalize_obs(jnp.ones((16, 8, 4))).shape == (16, 8, 4)
+
+    for bad_shape in [(), (3,), (4, 1), (8, 5)]:
+        with pytest.raises(ValueError, match="trailing shape"):
+            normalizer.normalize_obs(jnp.ones(bad_shape))
+
+
+def test_reward_normalizer_requires_rew_shape_and_validates_update_shapes():
+    with pytest.raises(ValueError, match="rew_shape"):
+        Normalizer(normalize_obs=False, normalize_rew=True, gamma=0.99)
+
+    normalizer = _constant_reward_normalizer(num_envs=4, gamma=0.99)
+    # Single unstacked step of shape (num_envs,) works
+    updated = normalizer.update_reward(jnp.ones((4,)), jnp.zeros((4,), dtype=bool))
+    assert updated.returns is not None and jnp.allclose(updated.returns, jnp.ones((4,)))
+
+    # Mismatched reward vs done shape
+    with pytest.raises(ValueError, match="same shape"):
+        normalizer.update_reward(jnp.ones((3, 4)), jnp.zeros((2, 4), dtype=bool))
+
+    # Wrong env trailing shape
+    with pytest.raises(ValueError, match="Expected `reward` of shape"):
+        normalizer.update_reward(jnp.ones((3, 2)), jnp.zeros((3, 2), dtype=bool))

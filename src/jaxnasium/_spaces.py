@@ -81,8 +81,14 @@ class Box(Space):
         return (
             self.shape == other.shape
             and np.dtype(self.dtype) == np.dtype(other.dtype)
-            and np.array_equal(self.low, other.low)
-            and np.array_equal(self.high, other.high)
+            and np.array_equal(
+                np.broadcast_to(self.low, self.shape),
+                np.broadcast_to(other.low, other.shape),
+            )
+            and np.array_equal(
+                np.broadcast_to(self.high, self.shape),
+                np.broadcast_to(other.high, other.shape),
+            )
         )
 
     def __hash__(self) -> int:
@@ -96,6 +102,7 @@ class Box(Space):
         If fully bounded, we sample uniformly, unbounded spaces are sampled with a gaussian,
         and spaces bounded from below or above are sampled from '`low` + exponential' or
         '`high` - exponential' respectively
+        Integer `Box` bounds are inclusive on both ends (`[low, high]`) (matching Gymnasium).
         """
         low = self.low
         high = self.high
@@ -133,9 +140,14 @@ class Box(Space):
             ).astype(self.dtype)
         if jnp.isdtype(self.dtype, "bool"):
             return jax.random.bernoulli(rng, 0.5, shape=self.shape)
+        sample_dtype = jnp.int64 if jax.config.jax_enable_x64 else jnp.int32
         return jax.random.randint(
-            rng, shape=self.shape, minval=low, maxval=high, dtype=self.dtype
-        )
+            rng,
+            shape=self.shape,
+            minval=jnp.asarray(low, dtype=sample_dtype),
+            maxval=jnp.asarray(high, dtype=sample_dtype) + 1,
+            dtype=sample_dtype,
+        ).astype(self.dtype)
 
 
 @dataclass

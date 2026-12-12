@@ -47,7 +47,7 @@ class MLP(eqx.Module):
 
     def __call__(self, x, *, key: PRNGKeyArray | None = None):
         for layer in self.layers:
-            x = self.activation(layer(x, key=key))
+            x = self.activation(layer(x))
         return x
 
     @classmethod
