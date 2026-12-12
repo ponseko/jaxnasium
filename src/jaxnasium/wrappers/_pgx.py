@@ -1,6 +1,7 @@
 from typing import Any
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import PRNGKeyArray
@@ -37,6 +38,7 @@ class PgxWrapper(Wrapper):
     def step(
         self, key: PRNGKeyArray, state: Any, action: tuple[int | float] | float
     ) -> tuple[TimeStep, Any]:
+        step_key, reset_key = jax.random.split(key)
         current_player_index = state.current_player
         active_player_action = jnp.array(action)
         try:  # If trainer returns actions for each player: only excecute the active player action
@@ -45,7 +47,7 @@ class PgxWrapper(Wrapper):
         except Exception:
             pass
 
-        pgx_state = self._env.step(state, active_player_action, key)
+        pgx_state = self._env.step(state, active_player_action, step_key)
 
         observation = pgx_state.observation
         action_mask = pgx_state.legal_action_mask
@@ -61,7 +63,7 @@ class PgxWrapper(Wrapper):
             truncated=pgx_state.truncated,
             info={"current_player": pgx_state.current_player},
         )
-        timestep, state = self.auto_reset(key, timestep_step, pgx_state)
+        timestep, state = self.auto_reset(reset_key, timestep_step, pgx_state)
         return timestep, state
 
     @property

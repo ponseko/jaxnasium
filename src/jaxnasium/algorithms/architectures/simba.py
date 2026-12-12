@@ -32,9 +32,9 @@ class _SimBaBlock(eqx.Module):
 
     def __call__(self, x, *, key: PRNGKeyArray | None = None):
         _x = self.layer_norm(x)
-        _x = self.linear1(_x, key=key)
+        _x = self.linear1(_x)
         _x = jax.nn.relu(_x)
-        _x = self.linear2(_x, key=key)
+        _x = self.linear2(_x)
         return x + _x
 
 
@@ -79,9 +79,9 @@ class SimBa(eqx.Module):
         self.post_layer_norm = eqx.nn.LayerNorm(width_size)
 
     def __call__(self, x, *, key: PRNGKeyArray | None = None):
-        x = self.embedding(x, key=key)
+        x = self.embedding(x)
         for block in self.blocks:
-            x = block(x, key=key)
+            x = block(x)
         return self.post_layer_norm(x)
 
     @classmethod

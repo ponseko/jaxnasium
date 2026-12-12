@@ -14,8 +14,8 @@ from ._wrappers import Wrapper
 # Libraries stick to different names here:
 _MAX_STEPS_FIELDS = ("max_steps_in_episode", "max_timesteps")
 _TIME_FIELDS = ("time", "timestep")
-# Envs whose observation is a spatial 2D grid `(H, W)`: given a channel axis, `(H, W, 1)`,
-# so they are images like those of the other suites.
+# envs with spatial observations without a channel axis (e.g. `(H, W)`),
+# the wrapper will add the channel axis as the last dimension (`(H, W, 1)`).
 _SPATIAL_ENVS = ("Catch", "DeepSea", "MNISTBandit")
 
 
@@ -52,6 +52,7 @@ class GymnaxWrapper(Wrapper):
     def step(
         self, key: PRNGKeyArray, state: Any, action: float
     ) -> tuple[TimeStep, Any]:
+        step_key, reset_key = jax.random.split(key)
         _params = self.params  # is dataclass
         max_steps_field = next(
             (f for f in _MAX_STEPS_FIELDS if hasattr(_params, f)), None
@@ -59,7 +60,7 @@ class GymnaxWrapper(Wrapper):
 
         if not self.handle_truncation or max_steps_field is None:
             obs, state_step, reward, done, info = self._env.step_env(
-                key, state, action, _params
+                step_key, state, action, _params
             )
             terminated, truncated = done, False
         else:
@@ -74,7 +75,7 @@ class GymnaxWrapper(Wrapper):
                 replace_fn=lambda x: x + 1,
             )
             obs, state_step, reward, done, info = self._env.step_env(
-                key, state, action, altered_params
+                step_key, state, action, altered_params
             )
             terminated = done  # did not truncate due to the +1 in the step limit
             time_field = next(
@@ -91,7 +92,7 @@ class GymnaxWrapper(Wrapper):
             truncated=truncated,
             info=info,
         )
-        timestep, state = self.auto_reset(key, timestep_step, state_step)
+        timestep, state = self.auto_reset(reset_key, timestep_step, state_step)
         return timestep, state
 
     @property

@@ -208,7 +208,7 @@ class Normalizer(eqx.Module):
         normalize_obs: bool = True,
         normalize_rew: bool = True,
         gamma: float | None = 0.99,
-        rew_shape: tuple[int, ...] | None = (1,),
+        rew_shape: tuple[int, ...] | None = None,
         g_max: float | None = None,
         center_mean_obs: bool = True,
         center_mean_rew: bool = False,
@@ -224,7 +224,8 @@ class Normalizer(eqx.Module):
         - `normalize_obs`: whether to normalize observations.
         - `normalize_rew`: whether to normalize rewards.
         - `gamma`: discount factor for computing discounted returns. Must be provided if `normalize_rew` is True.
-        - `rew_shape`: shape of a **single env step's** reward, i.e. `(num_envs,)`.
+        - `rew_shape`: shape of a **single env step's** reward, e.g. `(num_envs,)` (or `()` for a single environment).
+            Must be provided if `normalize_rew` is True.
         - `g_max`: if not None, bounds the normalized returns between ±g_max (SimBaV2 trick).
         - `center_mean_obs`: subtract the running observation mean from the observations.
         - `center_mean_rew`: subtract the running return mean from the rewards.
@@ -257,9 +258,10 @@ class Normalizer(eqx.Module):
         self.gamma = None
         self.g_max = None
         if normalize_rew:
-            assert gamma is not None and rew_shape is not None, (
-                "Normalizer must be initialized with gamma and rew_shape when normalizing rewards."
-            )
+            if gamma is None or rew_shape is None:
+                raise ValueError(
+                    "Normalizer must be initialized with gamma and rew_shape when normalizing rewards."
+                )
             if g_max is not None and g_max <= 0:
                 raise ValueError(f"`g_max` must be positive, got {g_max}.")
             dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
@@ -288,9 +290,21 @@ class Normalizer(eqx.Module):
             "Normalizer must be initialized with gamma and returns before updating rewards."
         )
 
-        if jnp.shape(reward) == jnp.shape(self.returns):
+        env_shape = self.returns.shape
+        reward_shape = jnp.shape(reward)
+        done_shape = jnp.shape(done)
+        if reward_shape != done_shape:
+            raise ValueError(
+                f"`reward` and `done` must have the same shape, got {reward_shape} and {done_shape}."
+            )
+        if reward_shape == env_shape:
             # Single un-stacked step; add a leading time axis of length 1.
-            reward, done = reward[None], done[None]
+            reward, done = jnp.asarray(reward)[None], jnp.asarray(done)[None]
+        elif len(reward_shape) != len(env_shape) + 1 or reward_shape[1:] != env_shape:
+            raise ValueError(
+                f"Expected `reward` of shape {env_shape} (single step) or "
+                f"(T, *{env_shape}) (rollout), got {reward_shape}."
+            )
 
         def _accumulate(returns, step):
             reward, done = step
@@ -327,9 +341,20 @@ class Normalizer(eqx.Module):
         if self.obs is None:
             return obs
 
+        def _validate_leaf_shape(data: Array, mean: Array) -> None:
+            data_shape = jnp.shape(data)
+            if mean.ndim > 0 and (
+                len(data_shape) < mean.ndim or data_shape[-mean.ndim :] != mean.shape
+            ):
+                raise ValueError(
+                    f"Observation leaf shape {data_shape} does not match normalizer "
+                    f"statistics shape {mean.shape} (expected trailing shape {mean.shape})."
+                )
+
         def _normalize(
             batch: PyTree[Array], mean: PyTree[Array], std: PyTree[Array]
         ) -> PyTree[Array]:
+            jax.tree.map(_validate_leaf_shape, batch, mean)
             if self.center_mean_obs:
                 batch = optax.tree.sub(batch, mean)
             normalized = jax.tree.map(lambda data, s: data / (s + 1e-8), batch, std)

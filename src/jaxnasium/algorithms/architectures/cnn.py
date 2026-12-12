@@ -91,7 +91,7 @@ class CNN(eqx.Module):
             x = jnp.moveaxis(x, -1, 0)
 
         for layer in self.layers:
-            x = self.activation(layer(x, key=key))
+            x = self.activation(layer(x))
         x = jnp.reshape(x, -1)
         return x
 
