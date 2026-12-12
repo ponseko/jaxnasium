@@ -210,7 +210,7 @@ class Environment(eqx.Module, Generic[TEnvState]):
         )
         obs = jax.tree.map(lambda x, y: jax.lax.select(done, x, y), obs_reset, obs_step)
 
-        info[ORIGINAL_OBSERVATION_KEY] = obs_step
+        info = {**info, ORIGINAL_OBSERVATION_KEY: obs_step}
 
         return TimeStep(obs, reward, terminated, truncated, info), state
 

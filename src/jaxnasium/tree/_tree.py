@@ -280,16 +280,13 @@ def tree_batch_mean(values, batch_axes: int | tuple[int, ...] = 0):
 
 def tree_gather_actions(tree: PyTree, actions: PyTree, axis=-1):
     """Given a (pytree of) array-like values, gather the elements based
-    on the indices provided in `actions`. If the arrays in `tree` are of the same
-    shape as `actions`, the tree is assumed to be array of actions taken and
-    the array is returned as is. This may be the case in continuous action spaces.
+    on the indices provided in `actions`.
 
     For example, when given a (pytree of) q-values for each possible action,
     this function will return the q-values corresponding to the actions taken.
     In continuous action spaces, q-values cannot be generated per action and
-    tree will already contain the q-value for the action taken. This q-value
-    is then returned as is. This is also infered when the indices are floating
-    point indices.
+    `tree` will already contain the q-value for the action taken. When `actions`
+    has a floating-point dtype, `tree` is therefore returned as is.
 
     The (integer) actions must have the shape of the values without the action axis,
     e.g. values `(batch, num_actions)` with actions `(batch,)`, or the same number of
@@ -303,8 +300,6 @@ def tree_gather_actions(tree: PyTree, actions: PyTree, axis=-1):
     """
 
     def gather_actions(arr, indices):
-        if arr.squeeze().shape == indices.squeeze().shape:
-            return arr
         indices = jnp.asarray(indices)
         if jnp.isdtype(indices.dtype, "real floating"):
             return arr

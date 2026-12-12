@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import PRNGKeyArray
 
+import jaxnasium as jym
 from jaxnasium._environment import Observation, TEnvState, TimeStep
 from jaxnasium._spaces import Box, MultiDiscrete, Space
 from jaxnasium._types import AgentObservation
@@ -40,6 +41,7 @@ class JaxMARLWrapper(Wrapper):
 
     def reset(self, key: PRNGKeyArray) -> tuple[Observation, TEnvState]:
         obs, state = self._env.reset(key)
+        obs = dict(obs)
         world_state = obs.pop("world_state", None)
 
         try:  # Some environments have an action mask
@@ -63,13 +65,15 @@ class JaxMARLWrapper(Wrapper):
         obs, state_step, reward, done, info = self._env.step(step_key, state, action)
 
         # No truncation in JaxMARL (?)
-        info["JAXMARL_ORIG_DONE"] = done
+        orig_done = dict(done)
+        done = dict(done)
         episode_done = done.pop("__all__")
         terminated = jax.tree.map(lambda d: jnp.logical_or(d, episode_done), done)
-        if "__all__" in reward:
-            reward.pop("__all__")
+        reward = {k: v for k, v in reward.items() if k != "__all__"}
         truncated = jax.tree.map(lambda x: jnp.full_like(x, False), done)
+        info = {**info, "JAXMARL_ORIG_DONE": orig_done}
 
+        obs = dict(obs)
         world_state = obs.pop("world_state", None)
 
         try:  # Some environments have an action mask
@@ -116,7 +120,7 @@ class JaxMARLWrapper(Wrapper):
         # infer and adjust obs from the env.reset as some declared spaces
         # do not align with the actual step returned values
         obs, state = jax.eval_shape(self._env.reset, jax.random.PRNGKey(0))
-        obs.pop("world_state", None)  # (not in declared spaces, removed in step/reset)
+        obs = {k: v for k, v in obs.items() if k != "world_state"}
 
         def _returned_shape(space, o):
             if isinstance(space, Box) and space.shape != o.shape:
@@ -145,17 +149,16 @@ class JaxMARLWrapper(Wrapper):
 
         Every agent's `AgentObservation` gets `world_state` as its critic observation; without one,
         all agents' observations, flattened and concatenated."""
-        for agent, o in obs.items():
-            if not isinstance(o, AgentObservation):
-                obs[agent] = AgentObservation(o)
+        obs = {
+            agent: o if isinstance(o, AgentObservation) else AgentObservation(o)
+            for agent, o in obs.items()
+        }
         if world_state is None:
             warnings.warn(
                 "centralized_critic: this environment has no world state; the critic observes all "
                 "agents' observations (flattened and concatenated) instead."
             )
-            world_state = jnp.concatenate(
-                [jnp.ravel(o.observation) for o in obs.values()]
-            )
+            world_state = jym.tree.ravel([o.observation for o in obs.values()])
         return {
             agent: o.replace(critic_observation=world_state) for agent, o in obs.items()
         }

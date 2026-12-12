@@ -46,7 +46,7 @@ def _run_vec_reset_step(
     reset_key, step_key, action_key = jax.random.split(seed, 3)
     keys = jax.random.split(reset_key, num_envs)
     obs, state = env.reset(keys)
-    actions = jax.vmap(env.action_space.sample)(jax.random.split(action_key, num_envs))
+    actions = jax.vmap(env.sample_action)(jax.random.split(action_key, num_envs))
     step_keys = jax.random.split(step_key, num_envs)
     timestep, state = env.step(step_keys, state, actions)
     return obs, state, timestep
@@ -334,6 +334,32 @@ def test_normalize_vec_reward_wrapper():
     assert jnp.all(raw_rewards == -1.0)
     assert jnp.all(jnp.isfinite(norm_timestep.reward))
     assert not jnp.allclose(norm_timestep.reward, raw_rewards)
+
+
+@pytest.mark.parametrize("num_envs", [1, 4])
+def test_normalize_vec_reward_wrapper_multi_agent_and_num_envs_one(num_envs: int):
+    sa_env = jym.NormalizeVecRewardWrapper(
+        jym.VecEnvWrapper(_make_norm_env()), gamma=0.99
+    )
+    _, _, sa_ts = _run_vec_reset_step(sa_env, num_envs=num_envs)
+    assert sa_ts.reward.shape == (num_envs,)
+    assert jnp.all(jnp.isfinite(sa_ts.reward))
+
+    ma_base = REPRESENTATIVE_ENVS["ma_heterogeneous_box"]
+    ma_env = jym.NormalizeVecRewardWrapper(jym.VecEnvWrapper(ma_base), gamma=0.99)
+    _, ma_state, ma_ts = _run_vec_reset_step(ma_env, num_envs=num_envs)
+    assert jax.tree.structure(ma_ts.reward) == ma_base.agent_structure
+    for leaf in jax.tree.leaves(ma_ts.reward):
+        assert leaf.shape == (num_envs,)
+        assert jnp.all(jnp.isfinite(leaf))
+
+    # Step again to exercise running variance updates and episode-end return resets
+    keys = jax.random.split(SEED, num_envs)
+    actions = jax.vmap(ma_env.sample_action)(keys)
+    ma_ts2, _ = ma_env.step(keys, ma_state, actions)
+    for leaf in jax.tree.leaves(ma_ts2.reward):
+        assert leaf.shape == (num_envs,)
+        assert jnp.all(jnp.isfinite(leaf))
 
 
 def test_transform_action_wrapper():
@@ -764,3 +790,24 @@ def test_frame_stack_concat_wrapper(obs_fn):
 def test_frame_stack_wrapper_rejects_vectorized_env():
     with pytest.raises(ValueError, match="before vectorization"):
         jym.FrameStackWrapper(jym.VecEnvWrapper(_make_base_env()))
+
+
+def test_box_equality_broadcasts_bounds():
+    scalar_bounds = Box(0.0, 1.0, shape=(3,), dtype=jnp.float32)
+    array_bounds = Box(
+        np.zeros(3, dtype=np.float32),
+        np.ones(3, dtype=np.float32),
+        shape=(3,),
+        dtype=jnp.float32,
+    )
+    different_bounds = Box(
+        np.zeros(3, dtype=np.float32),
+        np.array([1.0, 2.0, 1.0], dtype=np.float32),
+        shape=(3,),
+        dtype=jnp.float32,
+    )
+    different_shape = Box(0.0, 1.0, shape=(2,), dtype=jnp.float32)
+
+    assert scalar_bounds == array_bounds
+    assert scalar_bounds != different_bounds
+    assert scalar_bounds != different_shape

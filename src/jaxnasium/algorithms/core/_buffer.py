@@ -379,14 +379,13 @@ class PrioritizedTransitionBuffer(TransitionBuffer):
         When `vectorized_env` is True, the vectorized environment axis is collapsed into
         the batch dimension of the returned transitions.
 
-        Alongside the Transition batch, this PER adds the PER_weights
-        to the Transition batch and returns the indices of the sampled sequence starts as
-        ``(Transition, flat_indices)``.
+        Alongside the Transition batch, this PER adds the PER_weights (`PER_weight`)
+        and flat start indices (`PER_index`) to the `Transition`.
 
         **Arguments**:
             `key`: JAX PRNG key for sampling.
             `with_replacement`: Whether to sample with replacement.
-            `Batch size`: Number of sequences to sample. Defaults to `sample_batch_size`.
+            `batch_size`: Number of sequences to sample. Defaults to `sample_batch_size`.
             `with_next_obs`: sets the `next_observation` field of the returned Transitions
             to the observation of the next transition in the buffer. This only fires if the transition
             did not already have an explicit `next_observation` set.
@@ -411,9 +410,11 @@ class PrioritizedTransitionBuffer(TransitionBuffer):
             )
             flat_indices = jax.lax.top_k(keys_, batch_size)[1]
 
-        num_valid = flat_valid_start_indices.sum()
+        num_valid = jnp.maximum(flat_valid_start_indices.sum(), 1)
         sample_probs = probs[flat_indices]
-        weights = (num_valid * sample_probs) ** (-self.beta)
+        valid_sample = sample_probs > 0
+        safe_probs = jnp.where(valid_sample, sample_probs, 1.0)
+        weights = jnp.where(valid_sample, (num_valid * safe_probs) ** (-self.beta), 0.0)
         weights = weights / jnp.maximum(weights.max(), 1e-8)
 
         batch = self._gather_batch(flat_indices, with_next_obs)
