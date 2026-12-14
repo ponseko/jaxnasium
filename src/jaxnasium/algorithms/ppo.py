@@ -98,14 +98,15 @@ class PPO(RLAlgorithm["PPOAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: PPOAgent | None = None
     ) -> tuple[PPOAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
+        init_key, reset_key, rollout_key = jax.random.split(key, 3)
 
         if agent is None:
-            agent = self.init_agent(key, env)
+            agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(key, self.num_envs))
+        obsv, env_state = env.reset(jax.random.split(reset_key, self.num_envs))
         warmup_length = max(1, self.warmup_steps // self.num_envs)
         warmup_state, warmup_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, key), env, length=warmup_length
+            agent, (env_state, obsv, rollout_key), env, length=warmup_length
         )
         agent = agent.update_normalizer(warmup_trajectory)
 
@@ -136,7 +137,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
             agent, rollout_state, env
         )
         metric = trajectory_batch.info or {}
-        trajectory_batch = replace(trajectory_batch, info=None)
+        trajectory_batch = trajectory_batch.without_log_info()
 
         # Normalize the train_batch before updating the normalizer so stats are the same as during rollout
         train_batch = trajectory_batch.normalize(agent.normalizer)

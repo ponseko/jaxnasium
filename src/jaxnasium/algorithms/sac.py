@@ -147,7 +147,7 @@ class SAC(RLAlgorithm["SACAgent"]):
     def rollout_length(self):
         if self.update_every < self.num_envs:
             raise ValueError(
-                f"`update_every` ({self.update_every}) must be >= `num_envs` "
+                f"`update_every` ({self.update_every}) must be >= `num_envs` ({self.num_envs}) "
             )
         return int(self.update_every // self.num_envs)
 
@@ -168,16 +168,18 @@ class SAC(RLAlgorithm["SACAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: SACAgent | None = None
     ) -> tuple[SACAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
+        init_key, reset_key, rollout_key = jax.random.split(key, 3)
 
         if agent is None:
-            agent = self.init_agent(key, env)
+            agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(key, self.num_envs))
+        obsv, env_state = env.reset(jax.random.split(reset_key, self.num_envs))
 
         warmup_length = max(2, max(self.warmup_steps, self.batch_size) // self.num_envs)
         warmup_state, dummy_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, key), env, length=warmup_length
+            agent, (env_state, obsv, rollout_key), env, length=warmup_length
         )
+        dummy_trajectory = dummy_trajectory.without_log_info()
         buffer = TransitionBuffer(
             max_size=self.replay_buffer_size,
             sample_batch_size=self.batch_size,
@@ -214,13 +216,15 @@ class SAC(RLAlgorithm["SACAgent"]):
         (env_state, last_obs, rng), trajectory_batch = self._collect_rollout(
             agent, rollout_state, env
         )
+        metric = trajectory_batch.info or {}
+        trajectory_batch = trajectory_batch.without_log_info()
 
         buffer = buffer.insert(trajectory_batch)
         agent = agent.update_normalizer(trajectory_batch)
 
         # Update
-        agent = self._update_agent(rng, agent, buffer)
-        metric = trajectory_batch.info or {}
+        key, rng = jax.random.split(rng)
+        agent = self._update_agent(key, agent, buffer)
         runner_state = (agent, buffer, env_state, last_obs, rng)
         return runner_state, metric
 
@@ -464,7 +468,9 @@ class SACAgent(RLAgent):
     def update_alpha_params(self, key, batch: Transition):
         @eqx.filter_grad
         def __sac_alpha_loss(params: Alpha, train_batch: Transition):
-            def _compute_alpha_signal(action_dist: distrax.Distribution):
+            def _compute_alpha_signal(
+                action_dist: distrax.Distribution, dist_key: PRNGKeyArray
+            ):
                 base_target = trainer.target_entropy
                 # NOTE: setting a fixed target entropy in mixed action spaces likely does not set a proper target entropy
                 if _is_categorical_distribution(action_dist):
@@ -478,14 +484,16 @@ class SACAgent(RLAgent):
                     target_entropy = target_entropy_scale * base_target
                     return (action_probs * (log_probs + target_entropy)).sum(axis=-1)
                 else:  # Continuous action space
-                    _, log_probs = action_dist.sample_and_log_prob(seed=key)
+                    _, log_probs = action_dist.sample_and_log_prob(seed=dist_key)
                     if base_target is None:
                         base_target = -max(1, int(np.prod(action_dist.event_shape)))
                     # Target is negative and driving it to zero would increase stochasticity, hence we scale it here instead.
                     target_entropy = base_target * (2.0 - target_entropy_scale)
                     return log_probs + target_entropy
 
-            signals = jym.tree.map_distribution(_compute_alpha_signal, action_dist)
+            signals = jym.tree.map_distribution(
+                _compute_alpha_signal, action_dist, key=key
+            )
             signals = jym.tree.batch_sum(signals)
             return -jnp.mean(params() * signals)
 

@@ -195,3 +195,20 @@ def test_n_step_multi_agent_collapse_per_agent_diff_terminations():
     )
     assert bool(collapsed.terminated["a0"]) is True
     assert bool(collapsed.terminated["a1"]) is True
+
+
+def test_without_log_info_preserves_custom_info_keys():
+    cost = jnp.array([0.0, 1.0, 0.5])
+    t = _single_agent_transition(3).replace(
+        info={
+            "returned_episode_returns": jnp.zeros((3,)),
+            "returned_episode_lengths": jnp.zeros((3,), dtype=jnp.int32),
+            "timestep": jnp.arange(3),
+            "returned_episode": jnp.zeros((3,), dtype=bool),
+            "cost": cost,
+        }
+    )
+    cleaned = t.without_log_info()
+    assert cleaned.info is not None
+    assert set(cleaned.info.keys()) == {"cost"}
+    assert jnp.array_equal(cleaned.info["cost"], cost)

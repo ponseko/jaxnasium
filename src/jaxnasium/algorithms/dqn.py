@@ -102,17 +102,19 @@ class DQN(RLAlgorithm["DQNAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: DQNAgent | None = None
     ) -> tuple[DQNAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
+        init_key, reset_key, rollout_key = jax.random.split(key, 3)
 
         if agent is None:
-            agent = self.init_agent(key, env)
+            agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(key, self.num_envs))
+        obsv, env_state = env.reset(jax.random.split(reset_key, self.num_envs))
 
         # Note that the randomness of the warmup data is dependent on the initial epsilon.
         warmup_length = max(2, max(self.warmup_steps, self.batch_size) // self.num_envs)
         warmup_state, dummy_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, key), env, length=warmup_length
+            agent, (env_state, obsv, rollout_key), env, length=warmup_length
         )
+        dummy_trajectory = dummy_trajectory.without_log_info()
         buffer = TransitionBuffer(
             max_size=self.replay_buffer_size,
             sample_batch_size=self.batch_size,
@@ -150,6 +152,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
             agent, rollout_state, env
         )
         metric = trajectory_batch.info or {}
+        trajectory_batch = trajectory_batch.without_log_info()
 
         # Add new data to buffer & Sample update batch from the buffer
         buffer = buffer.insert(trajectory_batch)
