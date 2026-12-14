@@ -166,7 +166,7 @@ class Discrete(Space):
     shape: tuple[int, ...] = ()
 
     def __init__(self, n: int, dtype: DTypeLike = jnp.int32):
-        self.n = n
+        self.n = int(n)  # also for array `n`, so spaces stay comparable (static fields)
         self.dtype = dtype
 
     def sample(self, rng: PRNGKeyArray) -> Int[Array, ""]:
