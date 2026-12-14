@@ -13,13 +13,14 @@ from ._initialization import (
     set_weight_bias as set_weight_bias,
 )
 from ._input_output import (
-    CategoricalLayer as CategoricalLayer,
-    NormalLayer as NormalLayer,
-    PyTreeActionNetwork as PyTreeActionNetwork,
+    CategoricalHead as CategoricalHead,
+    NormalHead as NormalHead,
     PyTreeObsSpaceNetwork as PyTreeObsSpaceNetwork,
-    PyTreeQValueNetwork as PyTreeQValueNetwork,
-    QLayer as QLayer,
-    TanhNormalLayer as TanhNormalLayer,
+    PyTreeOutputNetwork as PyTreeOutputNetwork,
+    QHead as QHead,
+    TanhNormalHead as TanhNormalHead,
+    default_action_head as default_action_head,
+    default_obs_encoder as default_obs_encoder,
 )
 from ._logging import (
     Callback as Callback,

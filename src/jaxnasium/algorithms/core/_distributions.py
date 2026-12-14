@@ -13,11 +13,11 @@ logger = logging.getLogger(__name__)
 
 
 def make_independent(dist: distrax.Distribution) -> distrax.Distribution:
-    """Wraps a distrax distribution in an Independent distribution if the
-    output space is multi-dimensional and sets the event shape accordingly."""
+    """Reinterpret all `batch_shape` dims of `dist` as event dims (`distrax.Independent`),
+    making it one distribution over the whole array with `batch_shape == ()`."""
     ndims = len(dist.batch_shape)
     if ndims == 0:
-        return dist  # Discrete, MultiDiscrete([n]), scalar Box
+        return dist  # Discrete, scalar Box
     return distrax.Independent(dist, reinterpreted_batch_ndims=ndims)
 
 

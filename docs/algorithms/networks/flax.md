@@ -79,7 +79,7 @@ ppo = PPO(actor_kwargs={"body": body}, critic_kwargs={"body": body})
 agent, metrics = ppo.train(jax.random.key(0), env)
 ```
 
-The same factory works for `obs_architecture_1d` / `obs_architecture_2d`.
+The same factory also works as an `obs_network_spec` for 1D observations.
 Since the parameters are ordinary array leaves, gradients, optimizer updates, and [checkpointing](../core/Checkpointing.md) all work as usual.
 
 !!! note
