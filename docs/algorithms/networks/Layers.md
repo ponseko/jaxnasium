@@ -13,47 +13,44 @@ output layers turn a body's features into a distribution or Q-values for a singl
             - __call__
             - with_params
 
+::: jaxnasium.algorithms.core.default_obs_encoder
+
 ## Output
 
-::: jaxnasium.algorithms.core.PyTreeActionNetwork
+::: jaxnasium.algorithms.core.PyTreeOutputNetwork
     options:
         members:
             - __init__
             - __call__
             - with_params
 
-::: jaxnasium.algorithms.core.PyTreeQValueNetwork
-    options:
-        members:
-            - __init__
-            - __call__
-            - with_params
+::: jaxnasium.algorithms.core.default_action_head
 
-## Output layers
+## Heads
 
-These are the per-space heads selected by the modules above, and can be swapped through the
-`discrete_output_layer` / `continuous_output_layer` / `output_layer_type` arguments of the
-[agent networks](Networks.md).
+These are the per-space heads built by `PyTreeOutputNetwork`, and can be swapped through the
+`output_network_spec` argument of the [agent networks](Networks.md)
+(e.g. `eqx.Partial(default_action_head, continuous=TanhNormalHead)`).
 
-::: jaxnasium.algorithms.core.CategoricalLayer
+::: jaxnasium.algorithms.core.CategoricalHead
     options:
         members:
             - __call__
             - with_params
 
-::: jaxnasium.algorithms.core.NormalLayer
+::: jaxnasium.algorithms.core.NormalHead
     options:
         members:
             - __call__
             - with_params
 
-::: jaxnasium.algorithms.core.TanhNormalLayer
+::: jaxnasium.algorithms.core.TanhNormalHead
     options:
         members:
             - __call__
             - with_params
 
-::: jaxnasium.algorithms.core.QLayer
+::: jaxnasium.algorithms.core.QHead
     options:
         members:
             - __call__

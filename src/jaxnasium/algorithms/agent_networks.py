@@ -6,45 +6,41 @@ import jax
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
 import jaxnasium as jym
-from jaxnasium.algorithms.architectures import AdaptiveCNN, SimBa
+from jaxnasium.algorithms.architectures import SimBa
 from jaxnasium.algorithms.core import (
     POLICY_HEAD_WEIGHT_INIT,
     VALUE_HEAD_WEIGHT_INIT,
-    CategoricalLayer,
-    NormalLayer,
-    PyTreeActionNetwork,
     PyTreeObsSpaceNetwork,
-    PyTreeQValueNetwork,
-    QLayer,
+    PyTreeOutputNetwork,
+    QHead,
+    default_action_head,
+    default_obs_encoder,
     set_weight_bias,
 )
 from jaxnasium.algorithms.types import Network, OutSizedNetwork
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_ARCHITECTURE_2D = AdaptiveCNN.with_params()
-
 
 """
 The base Reinforcement Learning Network classes (actor, V-network, Q-network).
 Each of these consist of three components:
     - An observation processor (PyTreeObsSpaceNetwork)
-        This accepts a PyTree of observation spaces and builds a network per observation space.
-        1d observation spaces are processed via the configured ``architecture_1d`` network.
-        2d observation spaces are processed via the configured ``architecture_2d`` network.
+        This accepts a PyTree of observation spaces and builds a network per observation space
+        from `obs_network_spec` (default: `default_obs_encoder`).
         The output of each observation processor is concatenated into a single 1d vector.
     - A body (default SimBa) = A shared body network that takes the output of the observation processor and processes it jointly.
     - An output processor (PyTreeOutputNetwork)
-        This accepts a PyTree of output spaces and builds a network per output space.
-        Automtically builds a discrete or continuous output network based on the output space.
-        Returns the output of each output network in the same PyTree structure as the action space.
+        This accepts a PyTree of output spaces and builds a head per output space
+        from `output_network_spec` (default: `default_action_head` for actors, `QHead` for Q-networks).
+        Returns the output of each head in the same PyTree structure as the action space.
 """
 
 
 class ActorNetwork(eqx.Module):
     obs_processor: PyTreeObsSpaceNetwork
     body: OutSizedNetwork
-    output_layers: PyTreeActionNetwork
+    output_layers: PyTreeOutputNetwork
 
     def __init__(
         self,
@@ -53,11 +49,8 @@ class ActorNetwork(eqx.Module):
         *,
         key: PRNGKeyArray,
         body: Callable[..., OutSizedNetwork] = SimBa,
-        obs_architecture_1d: Callable[..., Network] = eqx.nn.Identity,
-        obs_architecture_2d: Callable[..., Network] = _DEFAULT_ARCHITECTURE_2D,
-        discrete_output_layer: Callable[..., Network] = CategoricalLayer,
-        continuous_output_layer: Callable[..., Network] = NormalLayer,
-        assume_independent_output: bool = True,
+        obs_network_spec: PyTree[Callable[..., Network]] = default_obs_encoder,
+        output_network_spec: PyTree[Callable[..., Network]] = default_action_head,
     ):
         obs_key, body_key, output_key, wb_key = jax.random.split(key, 4)
 
@@ -65,21 +58,16 @@ class ActorNetwork(eqx.Module):
             obs_space = obs_space.observation
 
         self.obs_processor = PyTreeObsSpaceNetwork(
-            obs_space,
-            key=obs_key,
-            architecture_1d=obs_architecture_1d,
-            architecture_2d=obs_architecture_2d,
+            obs_space, key=obs_key, network_spec=obs_network_spec
         )
 
         self.body = body(self.obs_processor.out_features, key=body_key)
 
-        self.output_layers = PyTreeActionNetwork(
+        self.output_layers = PyTreeOutputNetwork(
             self.body.out_features,
             output_space,
             key=output_key,
-            discrete_output_layer=discrete_output_layer,
-            continuous_output_layer=continuous_output_layer,
-            assume_independent=assume_independent_output,
+            network_spec=output_network_spec,
         )
 
         body_key, head_key = jax.random.split(wb_key)
@@ -96,9 +84,10 @@ class ActorNetwork(eqx.Module):
             action_mask = x.action_mask
             x = x.observation
 
-        x = self.obs_processor(x, key=key)
-        x = self.body(x, key=key)
-        return self.output_layers(x, action_mask=action_mask, key=key)
+        keys = (None,) * 3 if key is None else jax.random.split(key, 3)
+        x = self.obs_processor(x, key=keys[0])
+        x = self.body(x, key=keys[1])
+        return self.output_layers(x, action_mask=action_mask, key=keys[2])
 
 
 class ValueNetwork(eqx.Module):
@@ -112,8 +101,7 @@ class ValueNetwork(eqx.Module):
         *,
         key: PRNGKeyArray,
         body: Callable[..., OutSizedNetwork] = SimBa,
-        obs_architecture_1d: Callable[..., Network] = eqx.nn.Identity,
-        obs_architecture_2d: Callable[..., Network] = _DEFAULT_ARCHITECTURE_2D,
+        obs_network_spec: PyTree[Callable[..., Network]] = default_obs_encoder,
         output_layer_type: Callable[..., Network] = eqx.Partial(
             eqx.nn.Linear, out_features="scalar"
         ),
@@ -124,10 +112,7 @@ class ValueNetwork(eqx.Module):
             obs_space = obs_space.critic_input
 
         self.obs_processor = PyTreeObsSpaceNetwork(
-            obs_space,
-            key=obs_key,
-            architecture_1d=obs_architecture_1d,
-            architecture_2d=obs_architecture_2d,
+            obs_space, key=obs_key, network_spec=obs_network_spec
         )
 
         self.body = body(self.obs_processor.out_features, key=body_key)
@@ -148,15 +133,16 @@ class ValueNetwork(eqx.Module):
         if isinstance(x, jym.AgentObservation):
             x = x.critic_input
 
-        x = self.obs_processor(x, key=key)
-        x = self.body(x, key=key)
-        return self.output_layers(x, key=key)
+        keys = (None,) * 3 if key is None else jax.random.split(key, 3)
+        x = self.obs_processor(x, key=keys[0])
+        x = self.body(x, key=keys[1])
+        return self.output_layers(x, key=keys[2])
 
 
 class QValueNetwork(eqx.Module):
     obs_processor: PyTreeObsSpaceNetwork
     body: OutSizedNetwork
-    output_layers: PyTreeQValueNetwork
+    output_layers: PyTreeOutputNetwork
 
     include_action_in_input: bool = eqx.field(static=True)
 
@@ -167,38 +153,34 @@ class QValueNetwork(eqx.Module):
         *,
         key: PRNGKeyArray,
         body: Callable[..., OutSizedNetwork] = SimBa,
-        obs_architecture_1d: Callable[..., Network] = eqx.nn.Identity,
-        obs_architecture_2d: Callable[..., Network] = _DEFAULT_ARCHITECTURE_2D,
-        output_layer_type: Callable[..., Network] = QLayer.with_params(
-            layer_type=eqx.nn.Linear
-        ),
+        obs_network_spec: PyTree[Callable[..., Network]] = default_obs_encoder,
+        output_network_spec: PyTree[Callable[..., Network]] = QHead,
     ):
         if isinstance(obs_space, jym.AgentObservation):
             obs_space = obs_space.critic_input
 
         is_continuous = [isinstance(s, jym.Box) for s in jax.tree.leaves(output_space)]
-        if any(is_continuous):
-            self.include_action_in_input = True
+        self.include_action_in_input = any(is_continuous)
+        if self.include_action_in_input:
             obs_space = {"_OBSERVATION": obs_space, "_ACTION": output_space}
-        else:
-            self.include_action_in_input = False
+            obs_network_spec = {
+                "_OBSERVATION": obs_network_spec,
+                "_ACTION": eqx.nn.Identity,  # no encoder for the action
+            }
 
         obs_key, body_key, output_key, wb_key = jax.random.split(key, 4)
 
         self.obs_processor = PyTreeObsSpaceNetwork(
-            obs_space,
-            key=obs_key,
-            architecture_1d=obs_architecture_1d,
-            architecture_2d=obs_architecture_2d,
+            obs_space, key=obs_key, network_spec=obs_network_spec
         )
 
         self.body = body(self.obs_processor.out_features, key=body_key)
 
-        self.output_layers = PyTreeQValueNetwork(
+        self.output_layers = PyTreeOutputNetwork(
             self.body.out_features,
             output_space,
             key=output_key,
-            output_layer=output_layer_type,
+            network_spec=output_network_spec,
         )
 
         body_key, head_key = jax.random.split(wb_key)
@@ -221,9 +203,10 @@ class QValueNetwork(eqx.Module):
             assert action is not None, "Action not provided in continuous Q network."
             x = {"_OBSERVATION": x, "_ACTION": action}
 
-        x = self.obs_processor(x, key=key)
-        x = self.body(x, key=key)
-        return self.output_layers(x, action_mask=action_mask, key=key)
+        keys = (None,) * 3 if key is None else jax.random.split(key, 3)
+        x = self.obs_processor(x, key=keys[0])
+        x = self.body(x, key=keys[1])
+        return self.output_layers(x, action_mask=action_mask, key=keys[2])
 
 
 AdvantageNetwork = QValueNetwork

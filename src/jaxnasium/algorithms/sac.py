@@ -17,14 +17,18 @@ from jaxnasium.algorithms import RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
     Schedule,
-    TanhNormalLayer,
+    TanhNormalHead,
     Transition,
     TransitionBuffer,
+    default_action_head,
 )
 
 from .agent_networks import ActorNetwork, QValueNetwork
 
 logger = logging.getLogger(__name__)
+
+# Tanh-squashed Gaussian for SAC.
+_SAC_ACTION_HEAD = eqx.Partial(default_action_head, continuous=TanhNormalHead)
 
 
 @eqx.filter_vmap(in_axes=(eqx.if_array(0), None, None))
@@ -323,9 +327,7 @@ class SACAgent(RLAgent):
         self.trainer = trainer
         actor_key, critics_key = jax.random.split(key, 2)
 
-        # Set default continuous distribution to tanhnormal if not specified
-        actor_kwargs = dict(trainer.actor_kwargs)
-        actor_kwargs.setdefault("continuous_output_layer", TanhNormalLayer)
+        actor_kwargs = {"output_network_spec": _SAC_ACTION_HEAD, **trainer.actor_kwargs}
         self.actor = ActorNetwork(
             env.observation_space,
             env.action_space,

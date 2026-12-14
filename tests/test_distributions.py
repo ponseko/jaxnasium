@@ -2,12 +2,15 @@ import distrax
 import jax
 import jax.numpy as jnp
 
+import jaxnasium as jym
 from jaxnasium.algorithms.core._distributions import (
     DistraxContainer,
     EpsilonGreedy,
     TanhNormal,
     TanhNormalFactory,
+    make_independent,
 )
+from jaxnasium.algorithms.core._input_output import PyTreeOutputNetwork
 from jaxnasium.tree._tree import _transpose_tree_of_tuples
 
 SEED = jax.random.PRNGKey(0)
@@ -271,3 +274,32 @@ def test_epsilon_greedy_mask_supports_pytree_action_spaces():
     )
     assert jnp.allclose(probs["a"], jnp.array([1.0, 0.0]))
     assert jnp.allclose(probs["b"], jnp.array([0.0, 0.5, 0.5]))
+
+
+def test_make_independent_0d_passthrough():
+    cat = distrax.Categorical(logits=jnp.zeros((4,)))
+    out = make_independent(cat)
+    assert out is cat
+    assert out.batch_shape == () and out.event_shape == ()
+
+
+def test_make_independent_multidim_wraps_in_independent():
+    norm = distrax.Normal(loc=jnp.zeros((3,)), scale=jnp.ones((3,)))
+    out = make_independent(norm)
+    assert isinstance(out, distrax.Independent)
+    assert not isinstance(out, distrax.Joint)
+    assert out.batch_shape == () and out.event_shape == (3,)
+
+
+def test_pytree_output_network_single_space_not_wrapped_in_joint():
+    net = PyTreeOutputNetwork(in_features=4, output_space=jym.Discrete(4), key=SEED)
+    dist = net(jnp.zeros((4,)))
+    assert isinstance(dist, distrax.Distribution)
+    assert not isinstance(dist, distrax.Joint)
+
+
+def test_pytree_output_network_composite_space_wrapped_in_joint():
+    space = {"a": jym.Discrete(3), "b": jym.Box(low=-1.0, high=1.0, shape=(2,))}
+    net = PyTreeOutputNetwork(in_features=4, output_space=space, key=SEED)
+    dist = net(jnp.zeros((4,)))
+    assert isinstance(dist, distrax.Joint)
