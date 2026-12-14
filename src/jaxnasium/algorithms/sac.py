@@ -16,6 +16,7 @@ from jaxnasium import Environment
 from jaxnasium.algorithms import RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
+    QValue,
     Schedule,
     TanhNormalHead,
     Transition,
@@ -426,11 +427,10 @@ class SACAgent(RLAgent):
     def update_critics_params(self, key, batch: Transition):
         @eqx.filter_grad
         def __sac_qnet_loss(params, train_batch: Transition):
-            q_out = jax.vmap(params)(train_batch.observation, train_batch.action)
-            q_taken = jym.tree.gather_actions(q_out, train_batch.action)
-            q_taken = jym.tree.batch_mean(q_taken)
+            q = QValue(jax.vmap(params)(train_batch.observation, train_batch.action))
+            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, train_batch.action)
             q_loss = optax.losses.squared_error(q_taken, q_target)
-            return jym.tree.mean(q_loss)
+            return jnp.mean(q_loss)
 
         trainer = self.trainer
 

@@ -18,6 +18,7 @@ from jaxnasium.algorithms import RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     EpsilonGreedy,
     Normalizer,
+    QValue,
     Schedule,
     Transition,
     scan_minibatch_epoch,
@@ -276,9 +277,8 @@ class PQNAgent(RLAgent):
             # q_lambda is 0.0 on the first iteration, afterwards it is trainer.q_lambda
             next_return, q_lambda = next_return_and_lambda
 
-            next_q_values = jym.tree.batch_mean(
-                jax.tree.map(lambda q: jnp.max(q, axis=-1), transition.next_value)
-            )
+            next_q_values = QValue(transition.next_value)
+            next_q_values = jax.vmap(lambda q: q.max())(next_q_values)
 
             # bootstrap only on truncated or non-terminal
             bootstrap = (1 - transition.terminated) * next_q_values
@@ -299,11 +299,10 @@ class PQNAgent(RLAgent):
     def update_params(self, batch: Transition):
         @eqx.filter_grad
         def __dqn_loss(params: QValueNetwork, train_batch: Transition):
-            q_out_1 = jax.vmap(params)(train_batch.observation)
-            q_taken = jym.tree.gather_actions(q_out_1, train_batch.action)
-            q_taken = jym.tree.batch_mean(q_taken)
+            q = QValue(jax.vmap(params)(train_batch.observation))
+            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, train_batch.action)
             q_loss = optax.losses.squared_error(q_taken, train_batch.return_)
-            return jym.tree.mean(q_loss)
+            return jnp.mean(q_loss)
 
         trainer = self.trainer
 

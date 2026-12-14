@@ -16,6 +16,7 @@ from jaxnasium.algorithms import RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     EpsilonGreedy,
     Normalizer,
+    QValue,
     Schedule,
     Transition,
     TransitionBuffer,
@@ -281,19 +282,16 @@ class DQNAgent(RLAgent):
     def update_params(self, batch: Transition):
         @eqx.filter_grad
         def __dqn_loss(params: QValueNetwork, train_batch: Transition):
-            q_out_1 = jax.vmap(params)(train_batch.observation)
-            q_taken = jym.tree.gather_actions(q_out_1, train_batch.action)
-            q_taken = jym.tree.batch_mean(q_taken)
+            q = QValue(jax.vmap(params)(train_batch.observation))
+            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, train_batch.action)
             q_loss = optax.losses.squared_error(q_taken, target)
-            return jym.tree.mean(q_loss)
+            return jnp.mean(q_loss)
 
         trainer = self.trainer
 
         # Compute target
-        q_target_output = jax.vmap(self.critic_target)(batch.next_observation)
-        q_target_output = jym.tree.batch_mean(
-            jax.tree.map(lambda q: jnp.max(q, axis=-1), q_target_output)
-        )
+        q_target_output = QValue(jax.vmap(self.critic_target)(batch.next_observation))
+        q_target_output = jax.vmap(lambda q: q.max())(q_target_output)
         target = batch.reward + (1 - batch.terminated) * trainer.gamma * q_target_output
 
         grads = __dqn_loss(self.critic, batch)

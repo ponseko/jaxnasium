@@ -32,6 +32,7 @@ from ._logging import (
 )
 from ._multi_agent import MultiAgentWrapper as MultiAgentWrapper
 from ._normalization import Normalizer as Normalizer
+from ._q_values import QValue as QValue
 from ._scan import (
     scan_minibatch_epoch as scan_minibatch_epoch,
     scan_transitions as scan_transitions,

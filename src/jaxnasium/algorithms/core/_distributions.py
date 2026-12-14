@@ -9,6 +9,8 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, PyTree
 
+from ._q_values import QValue
+
 logger = logging.getLogger(__name__)
 
 
@@ -207,6 +209,8 @@ class EpsilonGreedy(distrax.Joint):
         action_mask: PyTree | None = None,
         dtype: jnp.dtype | type[Any] = int,
     ):
+        if isinstance(preference, QValue):
+            preference = preference.values
         if action_mask is None:
             distributions = jax.tree.map(
                 lambda dist: make_independent(
