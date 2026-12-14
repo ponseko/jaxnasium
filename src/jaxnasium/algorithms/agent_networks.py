@@ -160,15 +160,13 @@ class QValueNetwork(eqx.Module):
             obs_space = obs_space.critic_input
 
         is_continuous = [isinstance(s, jym.Box) for s in jax.tree.leaves(output_space)]
-        if any(is_continuous):
-            self.include_action_in_input = True
+        self.include_action_in_input = any(is_continuous)
+        if self.include_action_in_input:
             obs_space = {"_OBSERVATION": obs_space, "_ACTION": output_space}
             obs_network_spec = {
                 "_OBSERVATION": obs_network_spec,
                 "_ACTION": eqx.nn.Identity,  # no encoder for the action
             }
-        else:
-            self.include_action_in_input = False
 
         obs_key, body_key, output_key, wb_key = jax.random.split(key, 4)
 

@@ -25,16 +25,6 @@ from ._distributions import TanhNormal, make_independent
 logger = logging.getLogger(__name__)
 
 
-def _split_key(
-    key: PRNGKeyArray | None, num: int = 2
-) -> tuple[PRNGKeyArray, ...] | tuple[None, ...]:
-    """Either split, or just create some None's.
-    This is because networks can take a key or None, which we need to split or forward."""
-    if key is None:
-        return (None,) * num
-    return tuple(jax.random.split(key, num))
-
-
 def _is_space_discrete(space: SpaceLike) -> bool:
     return hasattr(space, "n") or hasattr(space, "nvec")
 
@@ -407,8 +397,8 @@ def default_action_head(
 class PyTreeOutputNetwork(eqx.Module):
     """Output network producing an output head per output-space leaf.
 
-    During a forward call this maps over all output spaces. When every head
-    returns a distribution, the tree of distributions is wrapped in a `distrax.Joint`.
+    During a forward call this maps over all output spaces. When every head of a composite
+    spaces returns a distribution, the tree of distributions is wrapped in a `distrax.Joint`.
     As such, actions of different leaves are assumed to be independent.
 
     `network_spec` can be a single head/function `(in_features, space, *, key) -> Network`
