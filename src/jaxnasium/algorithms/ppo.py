@@ -14,7 +14,7 @@ from jaxtyping import Array, Float, PRNGKeyArray, PyTree
 import jaxnasium as jym
 from jaxnasium import Environment
 from jaxnasium._environment import ORIGINAL_OBSERVATION_KEY
-from jaxnasium.algorithms import RLAgent, RLAlgorithm
+from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
     Schedule,
@@ -59,12 +59,6 @@ class PPO(RLAlgorithm["PPOAgent"]):
     )
 
     @property
-    def learning_rate_schedule(self):
-        return Schedule(
-            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
-        )
-
-    @property
     def ent_coef_schedule(self):
         return Schedule(
             self.ent_coef_start, self.ent_coef_end, self.num_training_updates
@@ -72,9 +66,12 @@ class PPO(RLAlgorithm["PPOAgent"]):
 
     @property
     def optimizer(self):
+        learning_rate = Schedule(
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
+        )
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=self.learning_rate_schedule, eps=1e-4),
+            optax.adam(learning_rate=learning_rate, eps=1e-4),
         )
 
     @property
@@ -98,15 +95,15 @@ class PPO(RLAlgorithm["PPOAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: PPOAgent | None = None
     ) -> tuple[PPOAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
+        init_key, rollout_key = jax.random.split(key)
 
         if agent is None:
-            agent = self.init_agent(key, env)
+            agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(key, self.num_envs))
-        warmup_length = max(1, self.warmup_steps // self.num_envs)
-        warmup_state, warmup_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, key), env, length=warmup_length
+        warmup = Random(
+            num_envs=self.num_envs, num_steps=max(1, self.warmup_steps // self.num_envs)
         )
+        warmup_state, warmup_trajectory = warmup.collect_rollout(env, rollout_key)
         agent = agent.update_normalizer(warmup_trajectory)
 
         def train_step(runner_state, iter):
@@ -129,14 +126,15 @@ class PPO(RLAlgorithm["PPOAgent"]):
         and scanned over until the total number of timesteps is reached.
         """
 
-        # Do rollout of single trajactory
         agent: PPOAgent = runner_state[0]
         rollout_state = runner_state[1:]
-        (env_state, last_obs, rng), trajectory_batch = self._collect_rollout(
-            agent, rollout_state, env
+
+        # Do rollout of single trajactory
+        (env_state, last_obs, rng), trajectory_batch = self.collect_rollout(
+            agent, env, rollout_state
         )
         metric = trajectory_batch.info or {}
-        trajectory_batch = replace(trajectory_batch, info=None)
+        trajectory_batch = trajectory_batch.without_log_info()
 
         # Normalize the train_batch before updating the normalizer so stats are the same as during rollout
         train_batch = trajectory_batch.normalize(agent.normalizer)
@@ -153,32 +151,15 @@ class PPO(RLAlgorithm["PPOAgent"]):
         runner_state = (agent, env_state, last_obs, rng)
         return runner_state, metric
 
-    def _update_agent(
-        self, key: PRNGKeyArray, agent: PPOAgent, train_batch: Transition
-    ) -> PPOAgent:
-        """`num_epochs` x `num_minibatches` gradient steps over `train_batch`."""
-        agent, _ = scan_minibatch_epoch(
-            lambda agent, minibatch: (agent.update_params(minibatch), None),
-            agent,
-            train_batch,
-            minibatch_rng=key,
-            num_epochs=self.num_epochs,
-            num_minibatches=self.num_minibatches,
-            n_batch_axis=2,  # (num_steps, num_envs, ...)
-        )
-        return agent
+    def collect_rollout(self, agent: PPOAgent, env: Environment, rollout_state):
+        get_action_and_log_prob = partial(agent.get_action, get_log_prob=True)
 
-    def _collect_rollout(
-        self, agent: PPOAgent, rollout_state, env: Environment, length=None
-    ):
         def env_step(rollout_state, _):
             env_state, last_obs, rng = rollout_state
             rng, sample_key, step_key = jax.random.split(rng, 3)
 
             # select an action
             sample_key = jax.random.split(sample_key, self.num_envs)
-            get_action_and_log_prob = partial(agent.get_action, get_log_prob=True)
-
             action, log_prob = jax.vmap(get_action_and_log_prob)(sample_key, last_obs)
 
             # take a step in the environment
@@ -189,8 +170,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
             value = jax.vmap(agent.get_value)(last_obs)
             next_value = jax.vmap(agent.get_value)(info[ORIGINAL_OBSERVATION_KEY])
 
-            # Build a single transition. Jax.lax.scan will build the batch
-            # returning num_steps transitions.
+            # Build a single transition. Jax.lax.scan will build the batch returning num_steps transitions.
             transition = Transition(
                 observation=last_obs,
                 action=action,
@@ -206,15 +186,22 @@ class PPO(RLAlgorithm["PPOAgent"]):
             rollout_state = (env_state, obsv, rng)
             return rollout_state, transition
 
-        if length is None:
-            length = self.num_steps
+        return jax.lax.scan(env_step, rollout_state, None, self.num_steps)
 
-        # Do rollout
-        rollout_state, trajectory_batch = jax.lax.scan(
-            env_step, rollout_state, None, length
+    def _update_agent(
+        self, key: PRNGKeyArray, agent: PPOAgent, train_batch: Transition
+    ) -> PPOAgent:
+        """`num_epochs` x `num_minibatches` gradient steps over `train_batch`."""
+        agent, _ = scan_minibatch_epoch(
+            lambda agent, minibatch: (agent.update_params(minibatch), None),
+            agent,
+            train_batch,
+            minibatch_rng=key,
+            num_epochs=self.num_epochs,
+            num_minibatches=self.num_minibatches,
+            n_batch_axis=2,  # (num_steps, num_envs, ...)
         )
-
-        return rollout_state, trajectory_batch
+        return agent
 
 
 class PPOAgent(RLAgent):

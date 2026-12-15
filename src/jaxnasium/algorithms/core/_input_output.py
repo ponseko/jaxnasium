@@ -55,7 +55,7 @@ def _is_spec_leaf(x: Any) -> bool:
 
 
 def _apply_action_mask(logits: Array, action_mask: Array) -> Array:
-    """Mask out invalid actions by pushing their logits/values to -1e9.
+    """Mask out invalid actions by setting their logits/values to -1e9.
 
     NOTE: This requires a (multi-)discrete output space.
     NOTE: The mask is assumed to be a PyTree of the same structure as the
@@ -64,7 +64,7 @@ def _apply_action_mask(logits: Array, action_mask: Array) -> Array:
     try:
         BIG_NEGATIVE = -1e9
         return jax.tree.map(
-            lambda a, mask: a + (BIG_NEGATIVE * (1 - mask)),
+            lambda a, mask: jnp.where(jnp.asarray(mask, bool), a, BIG_NEGATIVE),
             logits,
             action_mask,
         )

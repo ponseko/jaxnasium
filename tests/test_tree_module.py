@@ -104,10 +104,16 @@ def test_gather_actions_discrete():
     gathered = jym.tree.gather_actions(q_values, actions)
     assert jnp.array_equal(gathered, jnp.array([1.0, 6.0]))
 
-    # Single action:
+    # Single action (both unbatched and batched num_actions == 1):
     out_unbatched = jym.tree.gather_actions(jnp.array([42.0]), jnp.array(0))
     assert out_unbatched.shape == ()
     assert jnp.array_equal(out_unbatched, jnp.array(42.0))
+
+    out_batched_single = jym.tree.gather_actions(
+        jnp.array([[10.0], [20.0], [30.0]]), jnp.array([0, 0, 0])
+    )
+    assert out_batched_single.shape == (3,)
+    assert jnp.array_equal(out_batched_single, jnp.array([10.0, 20.0, 30.0]))
 
 
 def test_gather_actions_discrete_not_last_axis():
