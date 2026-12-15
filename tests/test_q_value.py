@@ -67,6 +67,33 @@ def test_max_equals_gather_argmax():
             assert jax.tree.all(jax.tree.map(jnp.allclose, max_q, best_q))
 
 
+def test_expect():
+    policy = distrax.Joint(
+        {
+            "move": distrax.Categorical(probs=jnp.array([0.2, 0.5, 0.3])),
+            "grid": distrax.Independent(
+                distrax.Categorical(probs=jnp.array([[0.5, 0.5], [1.0, 0.0]])), 1
+            ),
+            "steer": distrax.Normal(0.0, 1.0),  # Box: Q(s, a) passes through
+        }
+    )
+    # move: 0.2*1 + 0.5*4 + 0.3*2; grid: 0.5*0 + 0.5*6 and 1.0*8; steer: 5
+    assert jnp.isclose(QValue(MIXED).expect(policy), (2.8 + 3.0 + 8.0 + 5.0) / 4)
+
+    # Under the greedy policy, `expect` is `max`
+    q = QValue(DISCRETE)
+    best = q.argmax()
+    greedy = distrax.Joint(
+        {
+            "move": distrax.Categorical(probs=jax.nn.one_hot(best["move"], 3)),
+            "grid": distrax.Independent(
+                distrax.Categorical(probs=jax.nn.one_hot(best["grid"], 2)), 1
+            ),
+        }
+    )
+    assert jnp.isclose(q.expect(greedy), q.max())
+
+
 def test_batched_via_vmap():
     raw = jnp.array([[1.0, 5.0, 3.0], [9.0, 2.0, 4.0]])
     # Created directly or via vmap: same pytree; methods are vmapped

@@ -32,18 +32,21 @@ logger = logging.getLogger(__name__)
 _SAC_ACTION_HEAD = eqx.Partial(default_action_head, continuous=TanhNormalHead)
 
 
-@eqx.filter_vmap(in_axes=(eqx.if_array(0), None, None))
-def ensambled_vmap(model, *x):
-    """Vmap the ensamble of critics."""
-    return jax.vmap(model)(*x)
-
-
 def _is_categorical_distribution(action_dist: distrax.Distribution) -> bool:
     if isinstance(action_dist, distrax.Categorical):
         return True
     elif isinstance(action_dist, distrax.Independent):
         return _is_categorical_distribution(action_dist.distribution)
     return False
+
+
+def _expected_log_prob(action_dist, log_prob):
+    """exact weighted for discrete, the sampled `log_prob` for continuous."""
+    if _is_categorical_distribution(action_dist):
+        action_dist = getattr(action_dist, "distribution", action_dist)
+        log_probs = jax.nn.log_softmax(action_dist.logits)
+        return (action_dist.probs * log_probs).sum()
+    return log_prob
 
 
 class Alpha(eqx.Module):
@@ -382,34 +385,33 @@ class SACAgent(RLAgent):
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
 
-    def _compute_soft_target(self, action_dist, q, action_log_prob=None):
-        if _is_categorical_distribution(action_dist):
-            # For discrete, we take a simple average over the ensamble (no min trick).
-            mean_q = q.mean(axis=0)
-            # for wrapped in Independent:
-            action_dist = getattr(action_dist, "distribution", action_dist)
-            action_log_prob = jax.nn.log_softmax(action_dist.logits)
-            target = mean_q - self.alpha() * action_log_prob
-            weighted_target = (action_dist.probs * target).sum(axis=-1)
-            return weighted_target
-        assert action_log_prob is not None
-        min_q = jym.tree.batch_mean(q.min(axis=0))
-        target = min_q - self.alpha() * action_log_prob
-        return target
+    def _ensemble_q(self, critics: QValueNetwork, obs, action) -> PyTree[Array]:
+        """Q-values of every critic in the ensemble (axis 0), for a single sample."""
+        return eqx.filter_vmap(lambda critic: critic(obs, action))(critics)
+
+    def _soft_value(
+        self, actor: ActorNetwork, critics: QValueNetwork, obs, key: PRNGKeyArray
+    ) -> Array:
+        """`V(s) = E_a~π[Q(s, a) - α log π(a|s)]` for a single sample."""
+        action_dist = actor(obs)
+        action, log_prob = jym.tree.map_distribution(
+            lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
+        )
+        _q = self._ensemble_q(critics, obs, action)
+        # min-trick (clipped double-Q) for continuous actions, but regular ensamble mean for discrete:
+        q = jax.tree.map(lambda q: q.min(axis=0) if q.ndim == 1 else q.mean(axis=0), _q)
+        expected_q = QValue(q).expect(action_dist)
+        log_prob = jym.tree.map_distribution(_expected_log_prob, action_dist, log_prob)
+        return expected_q - self.alpha() * jym.tree.sum(log_prob)
 
     def update_actor_params(self, key, batch: Transition):
         @eqx.filter_grad
-        def __sac_actor_loss(params, train_batch: Transition):
-            action_dist = jax.vmap(params)(train_batch.observation)
-            action, action_log_prob = jym.tree.map_distribution(
-                lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
-            )
-            q = ensambled_vmap(self.critics, train_batch.observation, action)
-            target = jym.tree.map_distribution(
-                self._compute_soft_target, action_dist, q, action_log_prob
-            )
-            target = jym.tree.batch_mean(target)
-            return -jym.tree.mean(target)
+        def __sac_actor_loss(params: ActorNetwork, train_batch: Transition):
+            keys = jax.random.split(key, train_batch.reward.shape[0])
+            value = jax.vmap(
+                lambda obs, k: self._soft_value(params, self.critics, obs, k)
+            )(train_batch.observation, keys)
+            return -jnp.mean(value)
 
         trainer = self.trainer
 
@@ -434,16 +436,11 @@ class SACAgent(RLAgent):
 
         trainer = self.trainer
 
-        action_dist = jax.vmap(self.actor)(batch.next_observation)
-        action, action_log_prob = jym.tree.map_distribution(
-            lambda d, k: d.sample_and_log_prob(seed=k), action_dist, key=key
-        )
-        q = ensambled_vmap(self.critics_target, batch.next_observation, action)
-        target = jym.tree.map_distribution(
-            self._compute_soft_target, action_dist, q, action_log_prob
-        )
-        target = jym.tree.batch_mean(target)
-        q_target = batch.reward + (1.0 - batch.terminated) * trainer.gamma * target
+        keys = jax.random.split(key, batch.reward.shape[0])
+        next_value = jax.vmap(
+            lambda obs, k: self._soft_value(self.actor, self.critics_target, obs, k)
+        )(batch.next_observation, keys)
+        q_target = batch.reward + (1.0 - batch.terminated) * trainer.gamma * next_value
         grads = eqx.filter_vmap(__sac_qnet_loss, in_axes=(eqx.if_array(0), None))(
             self.critics, batch
         )
@@ -466,43 +463,47 @@ class SACAgent(RLAgent):
         )
 
     def update_alpha_params(self, key, batch: Transition):
-        @eqx.filter_grad
-        def __sac_alpha_loss(params: Alpha, train_batch: Transition):
-            def _compute_alpha_signal(
-                action_dist: distrax.Distribution, dist_key: PRNGKeyArray
-            ):
-                base_target = trainer.target_entropy
-                # NOTE: setting a fixed target entropy in mixed action spaces likely does not set a proper target entropy
-                if _is_categorical_distribution(action_dist):
-                    # for wrapped in Independent:
-                    action_dist = getattr(action_dist, "distribution", action_dist)
-                    action_probs = action_dist.probs  # type: ignore[Attribute]
-                    log_probs = jax.nn.log_softmax(action_dist.logits)  # type: ignore[Attribute]
-                    if base_target is None:
-                        base_target = 0.89 * jnp.log(log_probs.shape[-1])
-                    # Target is positive and scaling it toward 0 drives the policy deterministic.
-                    target_entropy = target_entropy_scale * base_target
-                    return (action_probs * (log_probs + target_entropy)).sum(axis=-1)
-                else:  # Continuous action space
-                    _, log_probs = action_dist.sample_and_log_prob(seed=dist_key)
-                    if base_target is None:
-                        base_target = -max(1, int(np.prod(action_dist.event_shape)))
-                    # Target is negative and driving it to zero would increase stochasticity, hence we scale it here instead.
-                    target_entropy = base_target * (2.0 - target_entropy_scale)
-                    return log_probs + target_entropy
-
-            signals = jym.tree.map_distribution(
-                _compute_alpha_signal, action_dist, key=key
-            )
-            signals = jym.tree.batch_sum(signals)
-            return -jnp.mean(params() * signals)
-
         trainer = self.trainer
-
         count = jym.tree.get_first(self.optimizer_state["alpha"], "count")
         target_entropy_scale = trainer.target_entropy_scale_schedule(count)
-        action_dist = jax.vmap(self.actor)(batch.observation)
-        alpha_grads = __sac_alpha_loss(self.alpha, batch)
+
+        def _compute_alpha_signal(
+            action_dist: distrax.Distribution, dist_key: PRNGKeyArray
+        ):
+            base_target = trainer.target_entropy
+            # NOTE: setting a fixed target entropy in mixed action spaces likely does not set a proper target entropy
+            if _is_categorical_distribution(action_dist):
+                # for wrapped in Independent:
+                action_dist = getattr(action_dist, "distribution", action_dist)
+                action_probs = action_dist.probs  # type: ignore[Attribute]
+                log_probs = jax.nn.log_softmax(action_dist.logits)  # type: ignore[Attribute]
+                if base_target is None:
+                    base_target = 0.89 * jnp.log(log_probs.shape[-1])
+                # Target is positive and scaling it toward 0 drives the policy deterministic.
+                target_entropy = target_entropy_scale * base_target
+                return (action_probs * (log_probs + target_entropy)).sum()
+            else:  # Continuous action space
+                _, log_probs = action_dist.sample_and_log_prob(seed=dist_key)
+                if base_target is None:
+                    base_target = -max(1, int(np.prod(action_dist.event_shape)))
+                # Target is negative and driving it to zero would increase stochasticity, hence we scale it here instead.
+                target_entropy = base_target * (2.0 - target_entropy_scale)
+                return log_probs + target_entropy
+
+        def _alpha_signal(obs, k):
+            signals = jym.tree.map_distribution(
+                _compute_alpha_signal, self.actor(obs), key=k
+            )
+            return jym.tree.sum(signals)  # summed, same as log probs
+
+        keys = jax.random.split(key, batch.reward.shape[0])
+        signals = jax.vmap(_alpha_signal)(batch.observation, keys)
+
+        @eqx.filter_grad
+        def __sac_alpha_loss(params: Alpha):
+            return -jnp.mean(params() * signals)
+
+        alpha_grads = __sac_alpha_loss(self.alpha)
 
         updates, optimizer_state = trainer.optimizer["alpha"].update(
             alpha_grads,

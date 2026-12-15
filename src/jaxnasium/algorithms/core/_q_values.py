@@ -1,5 +1,6 @@
 from typing import Literal
 
+import distrax
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -13,9 +14,10 @@ class QValue(eqx.Module):
     combined from the components by `reduction` (`"mean"`, `"sum"`, or `None` (dont reduce)).
     Essentially the value-based counterpart of `distrax.Joint`.
 
-    `gather(a)` and `max()` return the reduced value. `argmax()` returns the joint action
-    (a pytree like the action space). Since components are independent, the joint argmax
-    is the per-component argmax (`max() == gather(argmax())`).
+    `gather(a)`, `max()` and `expect(π)` collapse the action axis in these ways:
+    (i) at a given action,  ii) under greedy policy, iii) under a given (stochastic) policy, and return the reduced value.
+    `argmax()` returns the joint action (a pytree like the action space). Since components
+    are independent, the joint argmax is the per-component argmax (`max() == gather(argmax())`).
 
     `max` and `argmax` take an optional action `mask` for the cases when the network
     does not already mask the Q-values.
@@ -50,6 +52,24 @@ class QValue(eqx.Module):
     def argmax(self, *, mask: PyTree[Array] | None = None) -> PyTree[Array]:
         """`argmax_a Q(s, a)`: the best (joint) action, per component."""
         return self._reduce_action_axis(lambda q: q.argmax(-1), mask)
+
+    def expect(self, action_dist: distrax.Distribution) -> PyTree[Array]:
+        """per component the Q-values weighted by the probabilities of
+        `action_dist`, and combined via combined via `self.reduction`.
+        Continuous (`Box`) components are already `Q(s, a)` and pass through as a no-op.
+        """
+        dists = action_dist
+        if isinstance(action_dist, distrax.Joint):
+            dists = action_dist.distributions
+
+        def leaf(q, dist):
+            if jnp.ndim(q) == 0:  # Box: already Q(s, a) for the sampled action
+                return q
+            dist = getattr(dist, "distribution", dist)  # Independent (MultiDiscrete)
+            # Else is Categorial:
+            return (dist.probs * q).sum(-1)
+
+        return self._combine(jax.tree.map(leaf, self.values, dists))
 
     def _combine(self, values: PyTree[Array]) -> PyTree[Array]:
         if self.reduction is None:

@@ -20,3 +20,4 @@
             - gather
             - max
             - argmax
+            - expect
