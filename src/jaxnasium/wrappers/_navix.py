@@ -86,4 +86,4 @@ class NavixWrapper(Wrapper):
             num_actions = self._env.action_space.maximum
             # Add the "done" no-op action which is outside of the Navix action space (?)
             num_actions += 1
-            return Discrete(num_actions)
+            return Discrete(int(num_actions))
