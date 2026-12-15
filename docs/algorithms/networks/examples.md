@@ -74,10 +74,7 @@ class SharedCriticTeam(MultiAgentWrapper):
             return agent.replace(
                 critics=first_agent.critics,
                 critics_target=first_agent.critics_target,
-                optimizer_state={
-                    **agent.optimizer_state,
-                    "critics": first_agent.optimizer_state["critics"],
-                },
+                critics_optimizer_state=first_agent.critics_optimizer_state,
             )
 
         return eqx.tree_at(

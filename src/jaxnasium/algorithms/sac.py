@@ -32,31 +32,18 @@ logger = logging.getLogger(__name__)
 _SAC_ACTION_HEAD = eqx.Partial(default_action_head, continuous=TanhNormalHead)
 
 
-def _is_categorical_distribution(action_dist: distrax.Distribution) -> bool:
-    if isinstance(action_dist, distrax.Categorical):
-        return True
-    elif isinstance(action_dist, distrax.Independent):
-        return _is_categorical_distribution(action_dist.distribution)
-    return False
+def _as_categorical(action_dist) -> distrax.Categorical | None:
+    """The `Categorical` inside a (possibly `Independent`) distribution, or None."""
+    while isinstance(action_dist, distrax.Independent):
+        action_dist = action_dist.distribution
+    return action_dist if isinstance(action_dist, distrax.Categorical) else None
 
 
 def _expected_log_prob(action_dist, log_prob):
     """exact weighted for discrete, the sampled `log_prob` for continuous."""
-    if _is_categorical_distribution(action_dist):
-        action_dist = getattr(action_dist, "distribution", action_dist)
-        log_probs = jax.nn.log_softmax(action_dist.logits)
-        return (action_dist.probs * log_probs).sum()
+    if (dist := _as_categorical(action_dist)) is not None:
+        return (dist.probs * jax.nn.log_softmax(dist.logits)).sum()
     return log_prob
-
-
-class Alpha(eqx.Module):
-    ent_coef: jnp.ndarray
-
-    def __init__(self, ent_coef_init=jnp.log(0.2)):
-        self.ent_coef = jnp.array(ent_coef_init)
-
-    def __call__(self) -> jnp.ndarray:
-        return jnp.exp(self.ent_coef)
 
 
 class SAC(RLAlgorithm["SACAgent"]):
@@ -65,14 +52,13 @@ class SAC(RLAlgorithm["SACAgent"]):
     This implementation uses soft target updates, a replay buffer, and a target entropy scale with optional annealing.
     """
 
-    learning_rate_actor_start: float = 3e-3
+    learning_rate_actor_start: float = 3e-3  # also for Alpha
     learning_rate_actor_end: float | None = eqx.field(static=True, default=None)
     learning_rate_critics_start: float = 3e-4
     learning_rate_critics_end: float | None = eqx.field(static=True, default=None)
-    learning_rate_alpha_start: float = 3e-3
-    learning_rate_alpha_end: float | None = eqx.field(static=True, default=None)
 
     target_entropy: float | None = eqx.field(static=True, default=None)
+    """ Total target entropy override; by default derived per action component. """
     target_entropy_scale_start: float = 1.0
     target_entropy_scale_end: float | None = eqx.field(static=True, default=0.1)
     init_alpha: float = 0.2
@@ -89,13 +75,8 @@ class SAC(RLAlgorithm["SACAgent"]):
     num_envs: int = eqx.field(static=True, default=8)
 
     critics_num_updates: int = eqx.field(static=True, default=16)
-    actor_num_updates: int = eqx.field(static=True, default=1)
-    alpha_num_updates: int = eqx.field(static=True, default=1)
-
+    actor_num_updates: int = eqx.field(static=True, default=1)  # also for Alpha
     batch_size: int = eqx.field(static=True, default=512)
-    critics_batch_size: int | None = eqx.field(static=True, default=None)
-    actor_batch_size: int | None = eqx.field(static=True, default=None)
-    alpha_batch_size: int | None = eqx.field(static=True, default=None)
 
     normalize_observations: bool = eqx.field(static=True, default=True)
     normalize_rewards: bool = eqx.field(static=True, default=False)
@@ -110,38 +91,32 @@ class SAC(RLAlgorithm["SACAgent"]):
         return Schedule(
             self.target_entropy_scale_start,
             self.target_entropy_scale_end,
-            self.num_training_updates_alpha,
+            self.num_training_updates_actor,
         )
 
     @property
-    def learning_rate_schedule(self):
-        return {
-            "actor": Schedule(
-                self.learning_rate_actor_start,
-                self.learning_rate_actor_end,
-                self.num_training_updates_actor,
-            ),
-            "critics": Schedule(
-                self.learning_rate_critics_start,
-                self.learning_rate_critics_end,
-                self.num_training_updates_critics,
-            ),
-            "alpha": Schedule(
-                self.learning_rate_alpha_start,
-                self.learning_rate_alpha_end,
-                self.num_training_updates_alpha,
-            ),
-        }
+    def actor_optimizer(self):  # also for alpha
+        learning_rate = Schedule(
+            self.learning_rate_actor_start,
+            self.learning_rate_actor_end,
+            self.num_training_updates_actor,
+        )
+        return optax.chain(
+            optax.clip_by_global_norm(self.max_grad_norm),
+            optax.adam(learning_rate=learning_rate, eps=1e-4),
+        )
 
     @property
-    def optimizer(self):
-        return {
-            name: optax.chain(
-                optax.clip_by_global_norm(self.max_grad_norm),
-                optax.adam(learning_rate=schedule, eps=1e-4),
-            )
-            for name, schedule in self.learning_rate_schedule.items()
-        }
+    def critics_optimizer(self):
+        learning_rate = Schedule(
+            self.learning_rate_critics_start,
+            self.learning_rate_critics_end,
+            self.num_training_updates_critics,
+        )
+        return optax.chain(
+            optax.clip_by_global_norm(self.max_grad_norm),
+            optax.adam(learning_rate=learning_rate, eps=1e-4),
+        )
 
     @property
     def num_iterations(self):
@@ -162,10 +137,6 @@ class SAC(RLAlgorithm["SACAgent"]):
     @property
     def num_training_updates_critics(self):
         return self.num_iterations * self.critics_num_updates
-
-    @property
-    def num_training_updates_alpha(self):
-        return self.num_iterations * self.alpha_num_updates
 
     @eqx.filter_jit
     def train(
@@ -276,13 +247,11 @@ class SAC(RLAlgorithm["SACAgent"]):
     def _update_agent(
         self, key: PRNGKeyArray, current_agent: SACAgent, buffer: TransitionBuffer
     ) -> SACAgent:
-        def _scan_update(update_fn, update_key, agent, num_updates, batch_size):
+        def _scan_update(update_fn, update_key, agent, num_updates):
             def scan_fn(carry, _):
                 agent, rng = carry
                 rng, sample_key, update_step_key = jax.random.split(rng, 3)
-                minibatch = buffer.sample(
-                    sample_key, batch_size=batch_size, with_next_obs=True
-                )
+                minibatch = buffer.sample(sample_key, with_next_obs=True)
                 minibatch = minibatch.normalize(agent.normalizer)
                 agent = update_fn(agent, update_step_key, minibatch)
                 return (agent, rng), None
@@ -292,32 +261,19 @@ class SAC(RLAlgorithm["SACAgent"]):
             )
             return updated_agent
 
-        critic_key, actor_key, alpha_key = jax.random.split(key, 3)
-
+        critic_key, actor_key = jax.random.split(key)
         updated_agent = _scan_update(
             lambda agent, *args: agent.update_critics_params(*args),
             critic_key,
             current_agent,
             self.critics_num_updates,
-            self.critics_batch_size or self.batch_size,
         )
-
         updated_agent = _scan_update(
-            lambda agent, *args: agent.update_actor_params(*args),
+            lambda agent, *args: agent.update_actor_and_alpha(*args),
             actor_key,
             updated_agent,
             self.actor_num_updates,
-            self.actor_batch_size or self.batch_size,
         )
-        if self.learn_alpha:
-            updated_agent = _scan_update(
-                lambda agent, *args: agent.update_alpha_params(*args),
-                alpha_key,
-                updated_agent,
-                self.alpha_num_updates,
-                self.alpha_batch_size or self.batch_size,
-            )
-
         return updated_agent
 
 
@@ -327,8 +283,9 @@ class SACAgent(RLAgent):
     actor: ActorNetwork
     critics: QValueNetwork
     critics_target: QValueNetwork
-    alpha: Alpha
-    optimizer_state: dict[str, optax.OptState]
+    log_alpha: Array
+    actor_optimizer_state: optax.OptState  # also for alpha
+    critics_optimizer_state: optax.OptState
     normalizer: Normalizer
 
     def __init__(self, key, env: Environment, trainer: SAC):
@@ -353,16 +310,13 @@ class SACAgent(RLAgent):
         )(ensamble_critics_keys)
 
         self.critics_target = self.critics
-        self.alpha = Alpha(jnp.log(trainer.init_alpha))
+        self.log_alpha = jnp.log(trainer.init_alpha)
 
-        self.optimizer_state = jym.tree.map_one_level(
-            lambda opt, params: opt.init(eqx.filter(params, eqx.is_inexact_array)),
-            trainer.optimizer,
-            {
-                "actor": self.actor,
-                "critics": self.critics,
-                "alpha": self.alpha,
-            },
+        self.actor_optimizer_state = trainer.actor_optimizer.init(
+            eqx.filter((self.actor, self.log_alpha), eqx.is_inexact_array)
+        )
+        self.critics_optimizer_state = trainer.critics_optimizer.init(
+            eqx.filter(self.critics, eqx.is_inexact_array)
         )
 
         self.normalizer = Normalizer(
@@ -391,7 +345,7 @@ class SACAgent(RLAgent):
 
     def _soft_value(
         self, actor: ActorNetwork, critics: QValueNetwork, obs, key: PRNGKeyArray
-    ) -> Array:
+    ) -> tuple[Array, Array]:
         """`V(s) = E_a~π[Q(s, a) - α log π(a|s)]` for a single sample."""
         action_dist = actor(obs)
         action, log_prob = jym.tree.map_distribution(
@@ -402,51 +356,52 @@ class SACAgent(RLAgent):
         q = jax.tree.map(lambda q: q.min(axis=0) if q.ndim == 1 else q.mean(axis=0), _q)
         expected_q = QValue(q).expect(action_dist)
         log_prob = jym.tree.map_distribution(_expected_log_prob, action_dist, log_prob)
-        return expected_q - self.alpha() * jym.tree.sum(log_prob)
+        log_prob = jym.tree.sum(log_prob)
+        return expected_q - jnp.exp(self.log_alpha) * log_prob, log_prob
 
-    def update_actor_params(self, key, batch: Transition):
-        @eqx.filter_grad
-        def __sac_actor_loss(params: ActorNetwork, train_batch: Transition):
-            keys = jax.random.split(key, train_batch.reward.shape[0])
-            value = jax.vmap(
-                lambda obs, k: self._soft_value(params, self.critics, obs, k)
-            )(train_batch.observation, keys)
-            return -jnp.mean(value)
-
+    def update_actor_and_alpha(self, key, batch: Transition):
         trainer = self.trainer
+        keys = jax.random.split(key, batch.reward.shape[0])
+        target_entropy = self._target_entropy(batch[0].observation)
 
-        actor_grads = __sac_actor_loss(self.actor, batch)
+        @eqx.filter_grad
+        def __sac_actor_and_alpha_loss(params: tuple[ActorNetwork, Array]):
+            actor, log_alpha = params
+            _soft_value = eqx.Partial(self._soft_value, actor, self.critics)
+            value, log_prob = jax.vmap(_soft_value)(batch.observation, keys)
+            actor_loss = -jnp.mean(value)
+            if not trainer.learn_alpha:
+                return actor_loss
+            entropy_gap = jax.lax.stop_gradient(log_prob + target_entropy)
+            return actor_loss - jnp.mean(jnp.exp(log_alpha) * entropy_gap)
 
-        updates, optimizer_state = trainer.optimizer["actor"].update(
-            actor_grads,
-            self.optimizer_state["actor"],
-            eqx.filter(self.actor, eqx.is_inexact_array),
+        params = (self.actor, self.log_alpha)
+        grads = __sac_actor_and_alpha_loss(params)
+        updates, optimizer_state = trainer.actor_optimizer.update(
+            grads, self.actor_optimizer_state, eqx.filter(params, eqx.is_inexact_array)
         )
-        new_actor = eqx.apply_updates(self.actor, updates)
-        optimizer_state = {**self.optimizer_state, "actor": optimizer_state}
-        return self.replace(actor=new_actor, optimizer_state=optimizer_state)
+        actor, log_alpha = eqx.apply_updates(params, updates)
+        return self.replace(
+            actor=actor, log_alpha=log_alpha, actor_optimizer_state=optimizer_state
+        )
 
     def update_critics_params(self, key, batch: Transition):
         @eqx.filter_grad
-        def __sac_qnet_loss(params, train_batch: Transition):
-            q = QValue(jax.vmap(params)(train_batch.observation, train_batch.action))
-            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, train_batch.action)
-            q_loss = optax.losses.squared_error(q_taken, q_target)
-            return jnp.mean(q_loss)
+        def __sac_qnet_loss(critic: QValueNetwork):
+            q = QValue(jax.vmap(critic)(batch.observation, batch.action))
+            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, batch.action)
+            return jnp.mean(optax.losses.squared_error(q_taken, q_target))
 
         trainer = self.trainer
 
         keys = jax.random.split(key, batch.reward.shape[0])
-        next_value = jax.vmap(
-            lambda obs, k: self._soft_value(self.actor, self.critics_target, obs, k)
-        )(batch.next_observation, keys)
+        soft_value = eqx.Partial(self._soft_value, self.actor, self.critics_target)
+        next_value, _ = jax.vmap(soft_value)(batch.next_observation, keys)
         q_target = batch.reward + (1.0 - batch.terminated) * trainer.gamma * next_value
-        grads = eqx.filter_vmap(__sac_qnet_loss, in_axes=(eqx.if_array(0), None))(
-            self.critics, batch
-        )
-        updates, optimizer_state = trainer.optimizer["critics"].update(
+        grads = eqx.filter_vmap(__sac_qnet_loss)(self.critics)
+        updates, optimizer_state = trainer.critics_optimizer.update(
             grads,
-            self.optimizer_state["critics"],
+            self.critics_optimizer_state,
             eqx.filter(self.critics, eqx.is_inexact_array),
         )
         new_critics = eqx.apply_updates(self.critics, updates)
@@ -455,61 +410,31 @@ class SACAgent(RLAgent):
         new_critics_target = jym.filter_polyak_update(
             new_critics, self.critics_target, trainer.tau
         )
-        optimizer_state = {**self.optimizer_state, "critics": optimizer_state}
         return self.replace(
             critics=new_critics,
             critics_target=new_critics_target,
-            optimizer_state=optimizer_state,
+            critics_optimizer_state=optimizer_state,
         )
 
-    def update_alpha_params(self, key, batch: Transition):
-        trainer = self.trainer
-        count = jym.tree.get_first(self.optimizer_state["alpha"], "count")
-        target_entropy_scale = trainer.target_entropy_scale_schedule(count)
+    def _target_entropy(self, obs) -> Array:
+        """Total (annealed) target entropy. trainer.target_entropy is an override,
+        else we use a default here"""
 
-        def _compute_alpha_signal(
-            action_dist: distrax.Distribution, dist_key: PRNGKeyArray
-        ):
-            base_target = trainer.target_entropy
-            # NOTE: setting a fixed target entropy in mixed action spaces likely does not set a proper target entropy
-            if _is_categorical_distribution(action_dist):
-                # for wrapped in Independent:
-                action_dist = getattr(action_dist, "distribution", action_dist)
-                action_probs = action_dist.probs  # type: ignore[Attribute]
-                log_probs = jax.nn.log_softmax(action_dist.logits)  # type: ignore[Attribute]
-                if base_target is None:
-                    base_target = 0.89 * jnp.log(log_probs.shape[-1])
-                # Target is positive and scaling it toward 0 drives the policy deterministic.
-                target_entropy = target_entropy_scale * base_target
-                return (action_probs * (log_probs + target_entropy)).sum()
-            else:  # Continuous action space
-                _, log_probs = action_dist.sample_and_log_prob(seed=dist_key)
-                if base_target is None:
-                    base_target = -max(1, int(np.prod(action_dist.event_shape)))
-                # Target is negative and driving it to zero would increase stochasticity, hence we scale it here instead.
-                target_entropy = base_target * (2.0 - target_entropy_scale)
-                return log_probs + target_entropy
+        def default(action_dist) -> float:
+            if (cat := _as_categorical(action_dist)) is not None:
+                n = cat.logits.shape[-1]  # type: ignore
+                return float(0.89 * np.log(n) * np.prod(cat.batch_shape))
+            # else continuous
+            return -float(max(1, np.prod(action_dist.event_shape)))
 
-        def _alpha_signal(obs, k):
-            signals = jym.tree.map_distribution(
-                _compute_alpha_signal, self.actor(obs), key=k
+        targets = self.trainer.target_entropy
+        if targets is None:  # from shapes only (no forward pass)
+            targets = eqx.filter_eval_shape(
+                lambda obs: jym.tree.map_distribution(default, self.actor(obs)), obs
             )
-            return jym.tree.sum(signals)  # summed, same as log probs
-
-        keys = jax.random.split(key, batch.reward.shape[0])
-        signals = jax.vmap(_alpha_signal)(batch.observation, keys)
-
-        @eqx.filter_grad
-        def __sac_alpha_loss(params: Alpha):
-            return -jnp.mean(params() * signals)
-
-        alpha_grads = __sac_alpha_loss(self.alpha)
-
-        updates, optimizer_state = trainer.optimizer["alpha"].update(
-            alpha_grads,
-            self.optimizer_state["alpha"],
-            eqx.filter(self.alpha, eqx.is_inexact_array),
-        )
-        new_alpha = eqx.apply_updates(self.alpha, updates)
-        optimizer_state = {**self.optimizer_state, "alpha": optimizer_state}
-        return self.replace(alpha=new_alpha, optimizer_state=optimizer_state)
+        # Anneal the target entropy down, per component:
+        # `(1 - scale)`
+        # (positive for discrete, negative for continuous).
+        count = jym.tree.get_first(self.actor_optimizer_state, "count")
+        scale = self.trainer.target_entropy_scale_schedule(count)
+        return jym.tree.sum(jax.tree.map(lambda t: t - (1 - scale) * abs(t), targets))

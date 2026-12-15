@@ -59,12 +59,6 @@ class PQN(RLAlgorithm["PQNAgent"]):
     )
 
     @property
-    def learning_rate_schedule(self):
-        return Schedule(
-            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
-        )
-
-    @property
     def epsilon_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         return Schedule(
@@ -75,9 +69,12 @@ class PQN(RLAlgorithm["PQNAgent"]):
 
     @property
     def optimizer(self):
+        learning_rate = Schedule(
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
+        )
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=self.learning_rate_schedule, eps=1e-4),
+            optax.adam(learning_rate=learning_rate, eps=1e-4),
         )
 
     @property
