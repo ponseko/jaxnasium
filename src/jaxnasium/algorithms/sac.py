@@ -13,7 +13,7 @@ from jaxtyping import Array, Float, PRNGKeyArray, PyTree
 
 import jaxnasium as jym
 from jaxnasium import Environment
-from jaxnasium.algorithms import RLAgent, RLAlgorithm
+from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
     QValue,
@@ -143,17 +143,14 @@ class SAC(RLAlgorithm["SACAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: SACAgent | None = None
     ) -> tuple[SACAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
-        init_key, reset_key, rollout_key = jax.random.split(key, 3)
+        init_key, rollout_key = jax.random.split(key)
 
         if agent is None:
             agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(reset_key, self.num_envs))
-
         warmup_length = max(2, max(self.warmup_steps, self.batch_size) // self.num_envs)
-        warmup_state, dummy_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, rollout_key), env, length=warmup_length
-        )
+        warmup = Random(num_envs=self.num_envs, num_steps=warmup_length)
+        warmup_state, dummy_trajectory = warmup.collect_rollout(env, rollout_key)
         dummy_trajectory = dummy_trajectory.without_log_info()
         buffer = TransitionBuffer(
             max_size=self.replay_buffer_size,
@@ -184,12 +181,13 @@ class SAC(RLAlgorithm["SACAgent"]):
         Typically, the method is wrapped in a partial `train_fn = partial(train_iteration, env=env)`,
         and scanned over until the total number of timesteps is reached.
         """
-        # Do rollout of single trajactory
         agent: SACAgent = runner_state[0]
         buffer: TransitionBuffer = runner_state[1]
         rollout_state = runner_state[2:]
-        (env_state, last_obs, rng), trajectory_batch = self._collect_rollout(
-            agent, rollout_state, env
+
+        # Do rollout of single trajactory
+        (env_state, last_obs, rng), trajectory_batch = self.collect_rollout(
+            agent, env, rollout_state
         )
         metric = trajectory_batch.info or {}
         trajectory_batch = trajectory_batch.without_log_info()
@@ -203,16 +201,14 @@ class SAC(RLAlgorithm["SACAgent"]):
         runner_state = (agent, buffer, env_state, last_obs, rng)
         return runner_state, metric
 
-    def _collect_rollout(
-        self, agent: SACAgent, rollout_state, env: Environment, length=None
-    ):
+    def collect_rollout(self, agent: SACAgent, env: Environment, rollout_state):
         def env_step(rollout_state, _):
             env_state, last_obs, rng = rollout_state
             rng, sample_key, step_key = jax.random.split(rng, 3)
 
             # select an action
             sample_key = jax.random.split(sample_key, self.num_envs)
-            action = jax.vmap(agent.get_action, in_axes=(0, 0))(sample_key, last_obs)
+            action = jax.vmap(agent.get_action)(sample_key, last_obs)
 
             # take a step in the environment
             step_key = jax.random.split(step_key, self.num_envs)
@@ -220,8 +216,7 @@ class SAC(RLAlgorithm["SACAgent"]):
                 step_key, env_state, action
             )
 
-            # Build a single transition. Jax.lax.scan will build the batch
-            # returning rollout_length transitions.
+            # Build a single transition. Jax.lax.scan will build the batch returning rollout_length transitions.
             transition = Transition(
                 observation=last_obs,
                 action=action,
@@ -234,15 +229,7 @@ class SAC(RLAlgorithm["SACAgent"]):
             rollout_state = (env_state, obsv, rng)
             return rollout_state, transition
 
-        if length is None:
-            length = self.rollout_length
-
-        # Do rollout
-        rollout_state, trajectory_batch = jax.lax.scan(
-            env_step, rollout_state, None, length
-        )
-
-        return rollout_state, trajectory_batch
+        return jax.lax.scan(env_step, rollout_state, None, self.rollout_length)
 
     def _update_agent(
         self, key: PRNGKeyArray, current_agent: SACAgent, buffer: TransitionBuffer

@@ -11,6 +11,7 @@ try:
     from .dqn import DQN as DQN
     from .ppo import PPO as PPO
     from .pqn import PQN as PQN
+    from .random import Random as Random
     from .sac import SAC as SAC
 
 except ImportError:

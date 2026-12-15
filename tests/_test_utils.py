@@ -164,11 +164,12 @@ def _make_dummy_update_batch(
 
 
 def _run_agent_update(agent: Any, batch: Transition, key: jax.Array):
+    # filtered: agents may hold non-array leaves (e.g. a `MaxPool2d`'s operation)
     if isinstance(agent.trainer, SAC):
-        jax.eval_shape(agent.update_critics_params, key, batch)
-        jax.eval_shape(agent.update_actor_and_alpha, key, batch)
+        eqx.filter_eval_shape(agent.update_critics_params, key, batch)
+        eqx.filter_eval_shape(agent.update_actor_and_alpha, key, batch)
     else:
-        jax.eval_shape(agent.update_params, batch)
+        eqx.filter_eval_shape(agent.update_params, batch)
 
 
 def _run_agent_on_env(

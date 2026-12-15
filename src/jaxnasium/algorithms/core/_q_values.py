@@ -55,7 +55,7 @@ class QValue(eqx.Module):
 
     def expect(self, action_dist: distrax.Distribution) -> PyTree[Array]:
         """per component the Q-values weighted by the probabilities of
-        `action_dist`, and combined via combined via `self.reduction`.
+        `action_dist`, and combined via `self.reduction`.
         Continuous (`Box`) components are already `Q(s, a)` and pass through as a no-op.
         """
         dists = action_dist
