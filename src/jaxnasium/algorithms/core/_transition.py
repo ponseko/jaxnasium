@@ -70,6 +70,10 @@ class Transition(eqx.Module):
             is_leaf=lambda x: x is None,
         )
 
+    def __getitem__(self, idx) -> "Transition":
+        """Index every field along its leading axes, e.g. `batch[0]` or `batch[:16]`."""
+        return jax.tree.map(lambda x: x[idx], self)
+
     def without_log_info(self) -> "Transition":
         """Returns a copy of the transition with Jaxnasium's internal/logging `info` keys removed.
         If no keys remain in `info`, `info` is set to `None`.
