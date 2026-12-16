@@ -18,6 +18,7 @@ from ._input_output import (
     PyTreeObsSpaceNetwork as PyTreeObsSpaceNetwork,
     PyTreeOutputNetwork as PyTreeOutputNetwork,
     QHead as QHead,
+    TanhDeterministicHead as TanhDeterministicHead,
     TanhNormalHead as TanhNormalHead,
     default_action_head as default_action_head,
     default_obs_encoder as default_obs_encoder,

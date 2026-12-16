@@ -315,6 +315,12 @@ class NormalHead(_GaussianHead):
 
 
 class TanhNormalHead(_GaussianHead):
+    def __init__(self, in_features: int, output_space: ContinuousSpaceLike, **kwargs):
+        low, high = output_space.low, output_space.high
+        if not (np.isfinite(low).all() and np.isfinite(high).all()):
+            raise ValueError(f"{type(self).__name__} requires a bounded Box space.")
+        super().__init__(in_features, output_space, **kwargs)
+
     def _distribution(self, mean: Array, std: Array) -> distrax.Distribution:
         low, high = self.output_space.low, self.output_space.high
         dist = TanhNormal(mean, std, shift=(high + low) / 2.0, scale=(high - low) / 2.0)
@@ -338,6 +344,18 @@ class TanhNormalHead(_GaussianHead):
             log_std_init=log_std_init,
             layer_type=layer_type,
         )
+
+
+class TanhDeterministicHead(TanhNormalHead):
+    """`TanhNormalHead`'s mode as a `distrax.Deterministic` (e.g. for DDPG/TD3); the std is unused."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs["state_dependent_std"] = False  # the std is unused
+        super().__init__(*args, **kwargs)
+
+    def _distribution(self, mean: Array, std: Array) -> distrax.Distribution:
+        mode = super()._distribution(mean, std).mode()
+        return make_independent(distrax.Deterministic(mode))
 
 
 class QHead(eqx.Module):
