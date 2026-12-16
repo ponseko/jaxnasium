@@ -11,11 +11,19 @@ from jaxtyping import PRNGKeyArray
 logger = logging.getLogger(__name__)
 
 
+def _warn_if_looks_channels_first(input_shape: tuple[int, int, int]):
+    if input_shape[0] < min(input_shape[1:]):
+        logger.warning(
+            f"Input shape {input_shape} looks channels-first (C, H, W), but the CNN expects "
+            "channels-last (H, W, C). Pass `channels_axis='first'` if this is intended."
+        )
+
+
 class CNN(eqx.Module):
     """Standard CNN architecture similar to the DQN Nature paper.
 
     Operates on 2D inputs.
-    Assumes channels first format (C, H, W).
+    Assumes channels-last format (H, W, C) by default; set `channels_axis="first"` for (C, H, W).
 
     Flattens the output of the CNN into a 1d vector.
     """
@@ -35,7 +43,7 @@ class CNN(eqx.Module):
         kernel_sizes: Sequence[int] = (3, 3, 3),
         strides: Sequence[int] = (1, 1, 1),
         padding: Sequence[int] = (1, 1, 1),
-        channels_axis: Literal["first", "last"] = "first",
+        channels_axis: Literal["first", "last"] = "last",
         activation: Callable = jax.nn.relu,
     ):
         assert len(out_channels) == len(kernel_sizes) == len(strides) == len(padding), (
@@ -48,10 +56,7 @@ class CNN(eqx.Module):
         self.activation = activation
 
         if channels_axis == "last":
-            logger.warning(
-                "2D input is in channels last format, moving channels to first dimension. "
-                "Prefer providing channels first observations (C, H, W)."
-            )
+            _warn_if_looks_channels_first(input_shape)
 
         if self.channels_axis == "first":
             in_channels = input_shape[0]
@@ -103,7 +108,7 @@ class CNN(eqx.Module):
         kernel_sizes: Sequence[int] = (3, 3, 3),
         strides: Sequence[int] = (1, 1, 1),
         padding: Sequence[int] = (1, 1, 1),
-        channels_axis: Literal["first", "last"] | None = None,
+        channels_axis: Literal["first", "last"] = "last",
         activation: Callable = jax.nn.relu,
     ) -> Callable[..., Self]:
         kwargs = {
@@ -112,9 +117,8 @@ class CNN(eqx.Module):
             "strides": strides,
             "padding": padding,
             "activation": activation,
+            "channels_axis": channels_axis,
         }
-        if channels_axis is not None:
-            kwargs["channels_axis"] = channels_axis
         return eqx.Partial(cls, **kwargs)
 
 
@@ -147,10 +151,12 @@ class AdaptiveCNN(eqx.Module):
         max_out_cells: int = 400,
         max_out_features: int = 4096,
         max_cells_full_res: int = 1024,
-        channels_axis: Literal["first", "last"] = "first",
+        channels_axis: Literal["first", "last"] = "last",
         activation: Callable = jax.nn.relu,
     ):
         self.channels_axis, self.activation = channels_axis, activation
+        if channels_axis == "last":
+            _warn_if_looks_channels_first(input_shape)
         if self.channels_axis == "first":
             c, h, w = input_shape
         elif self.channels_axis == "last":
@@ -212,7 +218,7 @@ class AdaptiveCNN(eqx.Module):
         max_out_cells: int = 400,
         max_out_features: int = 4096,
         max_cells_full_res: int = 1024,
-        channels_axis: Literal["first", "last"] | None = None,
+        channels_axis: Literal["first", "last"] = "last",
         activation: Callable = jax.nn.relu,
     ) -> Callable[..., Self]:
         kwargs = {
@@ -221,7 +227,6 @@ class AdaptiveCNN(eqx.Module):
             "max_out_features": max_out_features,
             "max_cells_full_res": max_cells_full_res,
             "activation": activation,
+            "channels_axis": channels_axis,
         }
-        if channels_axis is not None:
-            kwargs["channels_axis"] = channels_axis
         return eqx.Partial(cls, **kwargs)

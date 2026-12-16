@@ -14,10 +14,11 @@ from jaxtyping import Array, Float, PRNGKeyArray, PyTree
 import jaxnasium as jym
 from jaxnasium import Environment
 from jaxnasium._environment import ORIGINAL_OBSERVATION_KEY
-from jaxnasium.algorithms import RLAgent, RLAlgorithm
+from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     EpsilonGreedy,
     Normalizer,
+    QValue,
     Schedule,
     Transition,
     scan_minibatch_epoch,
@@ -58,12 +59,6 @@ class PQN(RLAlgorithm["PQNAgent"]):
     )
 
     @property
-    def learning_rate_schedule(self):
-        return Schedule(
-            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
-        )
-
-    @property
     def epsilon_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         return Schedule(
@@ -74,9 +69,12 @@ class PQN(RLAlgorithm["PQNAgent"]):
 
     @property
     def optimizer(self):
+        learning_rate = Schedule(
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
+        )
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=self.learning_rate_schedule, eps=1e-4),
+            optax.adam(learning_rate=learning_rate, eps=1e-4),
         )
 
     @property
@@ -100,15 +98,15 @@ class PQN(RLAlgorithm["PQNAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: PQNAgent | None = None
     ) -> tuple[PQNAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
+        init_key, rollout_key = jax.random.split(key)
 
         if agent is None:
-            agent = self.init_agent(key, env)
+            agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(key, self.num_envs))
-        warmup_length = max(1, self.warmup_steps // self.num_envs)
-        warmup_state, warmup_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, key), env, length=warmup_length
+        warmup = Random(
+            num_envs=self.num_envs, num_steps=max(1, self.warmup_steps // self.num_envs)
         )
+        warmup_state, warmup_trajectory = warmup.collect_rollout(env, rollout_key)
         agent = agent.update_normalizer(warmup_trajectory)
 
         def train_step(runner_state, iter):
@@ -123,6 +121,43 @@ class PQN(RLAlgorithm["PQNAgent"]):
         updated_agent = runner_state[0]
         return updated_agent, metrics
 
+    def collect_rollout(self, agent: PQNAgent, env: Environment, rollout_state):
+        update_count = jym.tree.get_first(agent.optimizer_state, "count")
+        get_action = partial(
+            agent.get_action, epsilon=self.epsilon_schedule(update_count)
+        )
+
+        def env_step(rollout_state, _):
+            env_state, last_obs, rng = rollout_state
+            rng, sample_key, step_key = jax.random.split(rng, 3)
+
+            # select an action
+            sample_key = jax.random.split(sample_key, self.num_envs)
+            action = jax.vmap(get_action)(sample_key, last_obs)
+
+            # take a step in the environment
+            step_key = jax.random.split(step_key, self.num_envs)
+            (obsv, reward, terminated, truncated, info), env_state = env.step(
+                step_key, env_state, action
+            )
+            next_q_value = jax.vmap(agent.get_value)(info[ORIGINAL_OBSERVATION_KEY])
+
+            # Build a single transition. jax.lax.scan builds a batch of transitions.
+            transition = Transition(
+                observation=last_obs,
+                action=action,
+                reward=reward,
+                terminated=terminated,
+                truncated=truncated,
+                info=info,
+                next_value=next_q_value,
+            )
+
+            rollout_state = (env_state, obsv, rng)
+            return rollout_state, transition
+
+        return jax.lax.scan(env_step, rollout_state, None, self.num_steps)
+
     def train_iteration(self, runner_state, train_iter, *, env: Environment):
         """
         Performs a single training iteration (A single `Collect data + Update` run).
@@ -131,14 +166,15 @@ class PQN(RLAlgorithm["PQNAgent"]):
         and scanned over until the total number of timesteps is reached.
         """
 
-        # Do rollout of single trajactory
         agent: PQNAgent = runner_state[0]
         rollout_state = runner_state[1:]
-        (env_state, last_obs, rng), trajectory_batch = self._collect_rollout(
-            agent, rollout_state, env
+
+        # Do rollout of single trajactory
+        (env_state, last_obs, rng), trajectory_batch = self.collect_rollout(
+            agent, env, rollout_state
         )
         metric = trajectory_batch.info or {}
-        trajectory_batch = replace(trajectory_batch, info=None)
+        trajectory_batch = trajectory_batch.without_log_info()
 
         # Normalize the train_batch before updating the normalizer so stats are the same as during rollout
         train_batch = trajectory_batch.normalize(agent.normalizer)
@@ -169,52 +205,6 @@ class PQN(RLAlgorithm["PQNAgent"]):
             n_batch_axis=2,  # (num_steps, num_envs, ...)
         )
         return agent
-
-    def _collect_rollout(
-        self, agent: PQNAgent, rollout_state, env: Environment, length=None
-    ):
-        def env_step(rollout_state, _):
-            env_state, last_obs, rng = rollout_state
-            rng, sample_key, step_key = jax.random.split(rng, 3)
-
-            # select an action
-            sample_key = jax.random.split(sample_key, self.num_envs)
-            update_count = jym.tree.get_first(agent.optimizer_state, "count")
-            current_epsilon = self.epsilon_schedule(update_count)
-            get_action = partial(agent.get_action, epsilon=current_epsilon)
-            action = jax.vmap(get_action)(sample_key, last_obs)
-
-            # take a step in the environment
-            step_key = jax.random.split(step_key, self.num_envs)
-            (obsv, reward, terminated, truncated, info), env_state = env.step(
-                step_key, env_state, action
-            )
-
-            next_q_value = jax.vmap(agent.get_value)(info[ORIGINAL_OBSERVATION_KEY])
-
-            # Build a single transition. jax.lax.scan builds a batch of transitions.
-            transition = Transition(
-                observation=last_obs,
-                action=action,
-                reward=reward,
-                terminated=terminated,
-                truncated=truncated,
-                info=info,
-                next_value=next_q_value,
-            )
-
-            rollout_state = (env_state, obsv, rng)
-            return rollout_state, transition
-
-        if length is None:
-            length = self.num_steps
-
-        # Do rollout
-        rollout_state, trajectory_batch = jax.lax.scan(
-            env_step, rollout_state, None, length
-        )
-
-        return rollout_state, trajectory_batch
 
 
 class PQNAgent(RLAgent):
@@ -275,9 +265,8 @@ class PQNAgent(RLAgent):
             # q_lambda is 0.0 on the first iteration, afterwards it is trainer.q_lambda
             next_return, q_lambda = next_return_and_lambda
 
-            next_q_values = jym.tree.batch_mean(
-                jax.tree.map(lambda q: jnp.max(q, axis=-1), transition.next_value)
-            )
+            next_q_values = QValue(transition.next_value)
+            next_q_values = jax.vmap(lambda q: q.max())(next_q_values)
 
             # bootstrap only on truncated or non-terminal
             bootstrap = (1 - transition.terminated) * next_q_values
@@ -298,11 +287,10 @@ class PQNAgent(RLAgent):
     def update_params(self, batch: Transition):
         @eqx.filter_grad
         def __dqn_loss(params: QValueNetwork, train_batch: Transition):
-            q_out_1 = jax.vmap(params)(train_batch.observation)
-            q_taken = jym.tree.gather_actions(q_out_1, train_batch.action)
-            q_taken = jym.tree.batch_mean(q_taken)
+            q = QValue(jax.vmap(params)(train_batch.observation))
+            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, train_batch.action)
             q_loss = optax.losses.squared_error(q_taken, train_batch.return_)
-            return jym.tree.mean(q_loss)
+            return jnp.mean(q_loss)
 
         trainer = self.trainer
 

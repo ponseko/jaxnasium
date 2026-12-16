@@ -9,15 +9,17 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, PyTree
 
+from ._q_values import QValue
+
 logger = logging.getLogger(__name__)
 
 
 def make_independent(dist: distrax.Distribution) -> distrax.Distribution:
-    """Wraps a distrax distribution in an Independent distribution if the
-    output space is multi-dimensional and sets the event shape accordingly."""
+    """Reinterpret all `batch_shape` dims of `dist` as event dims (`distrax.Independent`),
+    making it one distribution over the whole array with `batch_shape == ()`."""
     ndims = len(dist.batch_shape)
     if ndims == 0:
-        return dist  # Discrete, MultiDiscrete([n]), scalar Box
+        return dist  # Discrete, scalar Box
     return distrax.Independent(dist, reinterpreted_batch_ndims=ndims)
 
 
@@ -193,35 +195,30 @@ def _masked_epsilon_greedy(
     return distrax.Categorical(probs=probs, dtype=dtype)
 
 
-class EpsilonGreedy(distrax.Joint):
-    """Like `distrax.EpsilonGreedy` but wrapped in a `Joint` and `Independent`
-    for PyTree support. Assumes independent actions.
-    Also supports action masking.
+def EpsilonGreedy(
+    preference: QValue | PyTree[Array],
+    *,
+    epsilon: float = 0.0,
+    action_mask: PyTree[Array] | None = None,
+    dtype: jnp.dtype | type[Any] = int,
+) -> distrax.Distribution:
+    """Like `distrax.EpsilonGreedy`, for (a pytree of) preferences such as Q-values,
+    with optional action masking (also for the random actions). Assumes independent actions.
+
+    For a single sample; `vmap` for a batch. A single space gives a `Categorical`
+    (`Independent` for MultiDiscrete), a composite space a `distrax.Joint`.
     """
-
-    def __init__(
-        self,
+    if isinstance(preference, QValue):
+        preference = preference.values
+    if action_mask is None:
+        action_mask = jax.tree.map(lambda q: jnp.ones_like(q, dtype=bool), preference)
+    distributions = jax.tree.map(
+        lambda q, mask: make_independent(
+            _masked_epsilon_greedy(q, epsilon, mask, dtype)
+        ),
         preference,
-        *,
-        epsilon: float = 0.0,
-        action_mask: PyTree | None = None,
-        dtype: jnp.dtype | type[Any] = int,
-    ):
-        if action_mask is None:
-            distributions = jax.tree.map(
-                lambda dist: make_independent(
-                    distrax.EpsilonGreedy(dist, epsilon=epsilon, dtype=dtype)
-                ),
-                preference,
-            )
-
-        else:
-            distributions = jax.tree.map(
-                lambda dist, mask: make_independent(
-                    _masked_epsilon_greedy(dist, epsilon, mask, dtype)
-                ),
-                preference,
-                action_mask,
-            )
-
-        super().__init__(distributions)
+        action_mask,
+    )
+    if isinstance(distributions, distrax.Distribution):
+        return distributions
+    return distrax.Joint(distributions)

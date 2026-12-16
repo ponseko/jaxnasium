@@ -159,11 +159,6 @@ def obs_box_image_hwc():
     return _float_box((6, 6, 3))
 
 
-def obs_box_image_chw():
-    """3d Box (C, H, W) -> CNN with channels-first."""
-    return _float_box((3, 6, 6))
-
-
 def obs_dict_flat():
     """Composite (single-agent) observation mixing a vector and a discrete."""
     return {"vector": _float_box((6,)), "flag": Discrete(4)}
@@ -297,7 +292,6 @@ SINGLE_AGENT_OBS_SPACES: dict[str, Callable[[], Any]] = {
     "obs_discrete_scalar": obs_discrete_scalar,
     "obs_multidiscrete": obs_multidiscrete,
     "obs_box_image_hwc": obs_box_image_hwc,
-    "obs_box_image_chw": obs_box_image_chw,
     "obs_dict_flat": obs_dict_flat,
     "obs_dict_all_discrete": obs_dict_all_discrete,
     "obs_dict_nested": obs_dict_nested,

@@ -13,13 +13,15 @@ from ._initialization import (
     set_weight_bias as set_weight_bias,
 )
 from ._input_output import (
-    CategoricalLayer as CategoricalLayer,
-    NormalLayer as NormalLayer,
-    PyTreeActionNetwork as PyTreeActionNetwork,
+    CategoricalHead as CategoricalHead,
+    NormalHead as NormalHead,
     PyTreeObsSpaceNetwork as PyTreeObsSpaceNetwork,
-    PyTreeQValueNetwork as PyTreeQValueNetwork,
-    QLayer as QLayer,
-    TanhNormalLayer as TanhNormalLayer,
+    PyTreeOutputNetwork as PyTreeOutputNetwork,
+    QHead as QHead,
+    TanhDeterministicHead as TanhDeterministicHead,
+    TanhNormalHead as TanhNormalHead,
+    default_action_head as default_action_head,
+    default_obs_encoder as default_obs_encoder,
 )
 from ._logging import (
     Callback as Callback,
@@ -31,6 +33,7 @@ from ._logging import (
 )
 from ._multi_agent import MultiAgentWrapper as MultiAgentWrapper
 from ._normalization import Normalizer as Normalizer
+from ._q_values import QValue as QValue
 from ._scan import (
     scan_minibatch_epoch as scan_minibatch_epoch,
     scan_transitions as scan_transitions,

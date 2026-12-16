@@ -92,6 +92,7 @@ def tree_map_distribution(fn: Callable, tree, *rest, key=None):
         import distrax
 
         from jaxnasium.algorithms.core._distributions import DistraxContainer
+        from jaxnasium.algorithms.core._q_values import QValue
     except ImportError:
         raise ImportError(
             "jaxnasium.algorithms is required for `jaxnasium.tree.map_distribution()`. Please install  `pip install jaxnasium[algs]`."
@@ -105,6 +106,8 @@ def tree_map_distribution(fn: Callable, tree, *rest, key=None):
     if isinstance(tree, distrax.Joint):
         tree = tree.distributions
     rest = tuple(r.distributions if isinstance(r, distrax.Joint) else r for r in rest)
+
+    rest = tuple(r.values if isinstance(r, QValue) else r for r in rest)
 
     is_dist = lambda x: isinstance(x, distrax.Distribution)
     if key is not None:
@@ -426,27 +429,34 @@ def tree_concatenate(pytrees: PyTree, *, axis=0) -> PyTree:
     return jax.tree.map(lambda *v: jnp.concatenate(v, axis=axis), *leaves)
 
 
-def tree_split_key_like_structure(key: PRNGKeyArray, structure: PyTreeDef):  # pyright: ignore[reportInvalidTypeForm]
+def tree_split_key_like_structure(key: PRNGKeyArray | None, structure: PyTreeDef):  # pyright: ignore[reportInvalidTypeForm]
     """Split a JAX PRNGKey into a pytree of keys with the same structure as `structure`.
+    If `key` is `None`, returns a pytree of `None` values.
 
     Similar to `optax.tree_utils.tree_split_key_like`, but operates on PyTreeDefs.
 
     *Arguments*:
-        `key`: A PRNGKeyArray to be split.
+        `key`: A PRNGKeyArray to be split. If `None`, returns a pytree of `None` values.
         `agent_structure`: A pytree structure of agents.
     """
     num_keys = structure.num_leaves
-    keys = list(jax.random.split(key, num_keys))
+    if key is None:
+        keys = [None] * num_keys
+    else:
+        keys = list(jax.random.split(key, num_keys))
     return jax.tree.unflatten(structure, keys)
 
 
 def tree_split_key_like(
-    key: PRNGKeyArray, tree: PyTree, is_leaf: None | (Callable[[Any], bool]) = None
+    key: PRNGKeyArray | None,
+    tree: PyTree,
+    is_leaf: None | (Callable[[Any], bool]) = None,
 ):  # pyright: ignore[reportInvalidTypeForm]
     """Split a JAX PRNGKey into a pytree of keys with the same structure as `tree`.
+    If `key` is `None`, returns a pytree of `None` values.
 
     *Arguments*:
-        `key`: A PRNGKeyArray to be split.
+        `key`: A PRNGKeyArray to be split. If `None`, returns a pytree of `None` values.
         `tree`: A pytree whose structure will be used to determine the number of keys to split.
         `is_leaf`: A function that determines which nodes in the tree are leaves.
     """
