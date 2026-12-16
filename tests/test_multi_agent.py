@@ -446,3 +446,48 @@ def test_multi_agent_train_loops_over_heterogeneous_agents(monkeypatch):
 
     assert not calls, "heterogeneous agents must fall back to the per-agent loop"
     assert isinstance(agent, MultiAgentWrapper)
+
+
+def test_map_multi_agent_shares_non_array_leaves():
+    """Function leaves (e.g. `eqx.nn.MLP.activation`) are shared, not a reason to loop."""
+    keys = jax.random.split(SEED, 3)
+    mlps = {f"a{i}": eqx.nn.MLP(2, 2, 4, 1, key=k) for i, k in enumerate(keys)}
+    x = jnp.ones(2)
+
+    traces, vmapped = _count_traces_of(lambda mlp: mlp(x), mlps)
+    assert traces == 1
+    looped = map_multi_agent(lambda mlp: mlp(x), mlps, vmap=False)
+    for name in mlps:
+        assert jnp.allclose(vmapped[name], looped[name])
+
+    # A module comes back out of the vmap path with its function leaves intact
+    shifted = map_multi_agent(
+        lambda mlp: eqx.tree_at(
+            lambda m: m.layers[0].bias, mlp, mlp.layers[0].bias + 1
+        ),
+        mlps,
+    )
+    assert shifted["a2"].activation is mlps["a2"].activation
+    assert jnp.allclose(shifted["a2"].layers[0].bias, mlps["a2"].layers[0].bias + 1)  # type: ignore
+
+    # Differing non-array leaves cannot share a trace
+    mlps["a1"] = eqx.nn.MLP(2, 2, 4, 1, activation=jax.nn.tanh, key=keys[1])
+    assert _count_traces_of(lambda mlp: mlp(x), mlps)[0] == 3
+
+
+def test_map_multi_agent_keeps_differing_floats_static():
+    """Differing per-agent Python floats stay Python (one trace each); as arrays they share one trace."""
+    states = {"a0": jnp.array(1.0), "a1": jnp.array(1.0)}
+    for gamma, expected_traces in [
+        ({"a0": 0.9, "a1": 0.5}, 2),
+        ({"a0": jnp.array(0.9), "a1": jnp.array(0.5)}, 1),
+    ]:
+        traces, result = _count_traces_of(lambda s, g: s * g, states, gamma)
+        assert traces == expected_traces
+        assert jnp.allclose(result["a0"], 0.9) and jnp.allclose(result["a1"], 0.5)
+
+
+def _count_traces_of(f, *args, **kwargs):
+    traces = []
+    result = map_multi_agent(lambda *a: (traces.append(1), f(*a))[1], *args, **kwargs)
+    return len(traces), result

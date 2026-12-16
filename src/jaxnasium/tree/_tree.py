@@ -92,6 +92,7 @@ def tree_map_distribution(fn: Callable, tree, *rest, key=None):
         import distrax
 
         from jaxnasium.algorithms.core._distributions import DistraxContainer
+        from jaxnasium.algorithms.core._q_values import QValue
     except ImportError:
         raise ImportError(
             "jaxnasium.algorithms is required for `jaxnasium.tree.map_distribution()`. Please install  `pip install jaxnasium[algs]`."
@@ -105,6 +106,8 @@ def tree_map_distribution(fn: Callable, tree, *rest, key=None):
     if isinstance(tree, distrax.Joint):
         tree = tree.distributions
     rest = tuple(r.distributions if isinstance(r, distrax.Joint) else r for r in rest)
+
+    rest = tuple(r.values if isinstance(r, QValue) else r for r in rest)
 
     is_dist = lambda x: isinstance(x, distrax.Distribution)
     if key is not None:

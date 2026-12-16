@@ -92,6 +92,7 @@ ignore = ["F722", "E731", "B008", "BLE001", "S110", "RUF009", "S112"]
 "src/jaxnasium/algorithms/*" = ["PLW0642", "PLC0105"]
 "src/jaxnasium/envs/pendulum.py" = ["E741"]
 "src/jaxnasium/cli/*" = ["RUF059", "F401"]
+"src/jaxnasium/algorithms/__init__.py" = ["I001"]
 
 [tool.ruff.lint.isort]
 combine-as-imports = true

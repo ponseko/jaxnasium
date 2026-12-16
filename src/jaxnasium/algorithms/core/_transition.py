@@ -14,6 +14,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_INTERNAL_INFO_KEYS = (
+    ORIGINAL_OBSERVATION_KEY,
+    "returned_episode_returns",
+    "returned_episode_lengths",
+    "timestep",
+    "returned_episode",
+    "JAXMARL_ORIG_DONE",
+    "DISCOUNT",
+    "current_player",
+)
+
 
 class Transition(eqx.Module):
     """
@@ -58,6 +69,19 @@ class Transition(eqx.Module):
             values,
             is_leaf=lambda x: x is None,
         )
+
+    def __getitem__(self, idx) -> "Transition":
+        """Index every field along its leading axes, e.g. `batch[0]` or `batch[:16]`."""
+        return jax.tree.map(lambda x: x[idx], self)
+
+    def without_log_info(self) -> "Transition":
+        """Returns a copy of the transition with Jaxnasium's internal/logging `info` keys removed.
+        If no keys remain in `info`, `info` is set to `None`.
+        """
+        if not self.info:
+            return self.replace(info=None) if self.info is not None else self
+        info = {k: v for k, v in self.info.items() if k not in _INTERNAL_INFO_KEYS}
+        return self.replace(info=info or None)
 
     @property
     def structure(self) -> PyTreeDef:  # pyright: ignore[reportInvalidTypeForm]

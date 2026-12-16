@@ -88,47 +88,52 @@ def to_per_agent(x, ref_structure):
     return jax.tree.unflatten(ref_structure, [x] * ref_structure.num_leaves)
 
 
-def _agent_signature(subtree):
-    """Checks if the arguments can be vmapped over"""
-    try:
-        leaves, treedef = jax.tree.flatten(subtree)
-    except Exception:
+def _split_agents(subtrees):
+    """Per-agent `subtrees` as (their array parts, the shared rest), or `None` when the
+    agents differ in anything but array values (e.g. a different activation function or
+    Python float), as they then cannot share a single trace (vmappable)."""
+    dynamic, static = zip(*(eqx.partition(s, eqx.is_array) for s in subtrees))
+    signature = lambda d: [(x.shape, x.dtype) for x in jax.tree.leaves(d)]
+    if not all(eqx.tree_equal(static[0], s) for s in static[1:]) or any(
+        signature(d) != signature(dynamic[0]) for d in dynamic[1:]
+    ):
         return None
-
-    signature = []
-    for leaf in leaves:
-        if not eqx.is_array_like(leaf):
-            return None
-        signature.append((jnp.shape(leaf), jnp.result_type(leaf)))
-    return treedef, tuple(signature)
+    return dynamic, static[0]
 
 
 def _is_homogeneous(per_agent_arguments, agent_structure) -> bool:
-    """Whether every genuinely per-agent argument is identical in shape across agents."""
+    """Whether every genuinely per-agent argument can share one trace over an agent axis."""
     if agent_structure.num_leaves < 2:
         return False
-    for tree, is_per_agent in per_agent_arguments:
-        if not is_per_agent:
-            continue  # a shared value is closed over, never stacked
-        signatures = [
-            _agent_signature(sub) for sub in agent_structure.flatten_up_to(tree)
-        ]
-        if signatures[0] is None or any(s != signatures[0] for s in signatures[1:]):
-            return False
-    return True
+    splits = [
+        _split_agents(agent_structure.flatten_up_to(tree))
+        for tree, is_per_agent in per_agent_arguments
+        if is_per_agent  # a shared value is closed over, never stacked
+    ]
+    if any(split is None for split in splits):
+        return False
+    return any(jax.tree.leaves(split[0]) for split in splits)  # type: ignore ; we have something to map over
 
 
 def _vmap_over_agents(f, positional, keyword, agent_structure) -> Any:
-    """Run `f` once over an agent axis instead of once per agent."""
+    """Run `f` once over an agent axis instead of once per agent.
+
+    Only array leaves are mapped over; the rest of the arguments and of `f`'s output
+    (e.g. activation functions) is shared by all agents and closed over.
+    """
     mapped: list[Any] = []
-    slots: list[tuple[bool, Any]] = []  # (is_mapped, index-or-shared-value)
+    slots: list[tuple[int | None, Any]] = []  # (index in `mapped` or None, shared part)
 
     def _make_arguments(tree, is_per_agent):
+        subtrees = agent_structure.flatten_up_to(tree)
         if is_per_agent:
-            slots.append((True, len(mapped)))
-            mapped.append(jym.tree.stack(tree))
+            split = _split_agents(subtrees)
+            assert split is not None  # checked by `_is_homogeneous`
+            dynamic, static = split
+            slots.append((len(mapped), static))
+            mapped.append(jax.tree.map(lambda *xs: jnp.stack(xs), *dynamic))
         else:  # All agents share the same argument
-            slots.append((False, agent_structure.flatten_up_to(tree)[0]))
+            slots.append((None, subtrees[0]))
 
     for tree, is_per_agent in positional:
         _make_arguments(tree, is_per_agent)
@@ -137,22 +142,27 @@ def _vmap_over_agents(f, positional, keyword, agent_structure) -> Any:
         _make_arguments(*keyword[key])
 
     num_positional = len(positional)
+    static_output = None
 
     def call(mapped_arguments):
+        nonlocal static_output
         resolved = [
-            mapped_arguments[payload] if is_mapped else payload
-            for is_mapped, payload in slots
+            shared if index is None else eqx.combine(mapped_arguments[index], shared)
+            for index, shared in slots
         ]
         args = resolved[:num_positional]
         kwargs = dict(zip(kw_keys, resolved[num_positional:]))
-        return f(*args, **kwargs)
+        dynamic_output, static_output = eqx.partition(f(*args, **kwargs), eqx.is_array)
+        return dynamic_output
 
     stacked_result = jax.lax.map(call, tuple(mapped), batch_size=_agent_batch_size())
 
     return jax.tree.unflatten(
         agent_structure,
         [
-            jax.tree.map(lambda x, _i=i: x[_i], stacked_result)
+            eqx.combine(
+                jax.tree.map(lambda x, _i=i: x[_i], stacked_result), static_output
+            )
             for i in range(agent_structure.num_leaves)
         ],
     )

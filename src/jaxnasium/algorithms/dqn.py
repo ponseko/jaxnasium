@@ -12,10 +12,11 @@ from jaxtyping import Array, Float, PRNGKeyArray, PyTree
 
 import jaxnasium as jym
 from jaxnasium import Environment
-from jaxnasium.algorithms import RLAgent, RLAlgorithm
+from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     EpsilonGreedy,
     Normalizer,
+    QValue,
     Schedule,
     Transition,
     TransitionBuffer,
@@ -60,12 +61,6 @@ class DQN(RLAlgorithm["DQNAgent"]):
     )
 
     @property
-    def learning_rate_schedule(self) -> Schedule:
-        return Schedule(
-            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
-        )
-
-    @property
     def epsilon_schedule(self) -> Schedule:
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         return Schedule(
@@ -76,9 +71,12 @@ class DQN(RLAlgorithm["DQNAgent"]):
 
     @property
     def optimizer(self):
+        learning_rate = Schedule(
+            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
+        )
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=self.learning_rate_schedule, eps=1e-4),
+            optax.adam(learning_rate=learning_rate, eps=1e-4),
         )
 
     @property
@@ -102,17 +100,15 @@ class DQN(RLAlgorithm["DQNAgent"]):
         self, key: PRNGKeyArray, env: Environment, agent: DQNAgent | None = None
     ) -> tuple[DQNAgent, PyTree[Float[Array, " num_iterations"]]]:
         env = self.__check_env__(env, vectorized=True)
+        init_key, rollout_key = jax.random.split(key)
 
         if agent is None:
-            agent = self.init_agent(key, env)
+            agent = self.init_agent(init_key, env)
 
-        obsv, env_state = env.reset(jax.random.split(key, self.num_envs))
-
-        # Note that the randomness of the warmup data is dependent on the initial epsilon.
         warmup_length = max(2, max(self.warmup_steps, self.batch_size) // self.num_envs)
-        warmup_state, dummy_trajectory = self._collect_rollout(
-            agent, (env_state, obsv, key), env, length=warmup_length
-        )
+        warmup = Random(num_envs=self.num_envs, num_steps=warmup_length)
+        warmup_state, dummy_trajectory = warmup.collect_rollout(env, rollout_key)
+        dummy_trajectory = dummy_trajectory.without_log_info()
         buffer = TransitionBuffer(
             max_size=self.replay_buffer_size,
             sample_batch_size=self.batch_size,
@@ -142,14 +138,16 @@ class DQN(RLAlgorithm["DQNAgent"]):
         Typically, the method is wrapped in a partial `train_fn = partial(train_iteration, env=env)`,
         and scanned over until the total number of timesteps is reached.
         """
-        # Do rollout of single trajactory
         agent: DQNAgent = runner_state[0]
         buffer: TransitionBuffer = runner_state[1]
         rollout_state = runner_state[2:]
-        (env_state, last_obs, rng), trajectory_batch = self._collect_rollout(
-            agent, rollout_state, env
+
+        # Do rollout of single trajactory
+        (env_state, last_obs, rng), trajectory_batch = self.collect_rollout(
+            agent, env, rollout_state
         )
         metric = trajectory_batch.info or {}
+        trajectory_batch = trajectory_batch.without_log_info()
 
         # Add new data to buffer & Sample update batch from the buffer
         buffer = buffer.insert(trajectory_batch)
@@ -161,37 +159,19 @@ class DQN(RLAlgorithm["DQNAgent"]):
         runner_state = (agent, buffer, env_state, last_obs, rng)
         return runner_state, metric
 
-    def _update_agent(
-        self, key: PRNGKeyArray, agent: DQNAgent, buffer: TransitionBuffer
-    ) -> DQNAgent:
-        """`num_updates` gradient steps, each on its own freshly sampled batch."""
-
-        def scan_fn(carry, _):
-            agent, rng = carry
-            rng, sample_key = jax.random.split(rng)
-            minibatch = buffer.sample(sample_key, with_next_obs=True)
-            minibatch = minibatch.normalize(agent.normalizer)
-            return (agent.update_params(minibatch), rng), None
-
-        (updated_agent, _), _ = jym.filter_scan(
-            scan_fn, (agent, key), None, length=self.num_updates
+    def collect_rollout(self, agent: DQNAgent, env: Environment, rollout_state):
+        update_count = jym.tree.get_first(agent.optimizer_state, "count")
+        get_action = partial(
+            agent.get_action, epsilon=self.epsilon_schedule(update_count)
         )
-        return updated_agent
 
-    def _collect_rollout(
-        self, agent: DQNAgent, rollout_state, env: Environment, length=None
-    ):
         def env_step(rollout_state, _):
             env_state, last_obs, rng = rollout_state
             rng, sample_key, step_key = jax.random.split(rng, 3)
 
             # select an action
             sample_key = jax.random.split(sample_key, self.num_envs)
-            update_count = jym.tree.get_first(agent.optimizer_state, "count")
-            get_action = partial(
-                agent.get_action, epsilon=self.epsilon_schedule(update_count)
-            )
-            action = jax.vmap(get_action, in_axes=(0, 0))(sample_key, last_obs)
+            action = jax.vmap(get_action)(sample_key, last_obs)
 
             # take a step in the environment
             step_key = jax.random.split(step_key, self.num_envs)
@@ -212,15 +192,24 @@ class DQN(RLAlgorithm["DQNAgent"]):
             rollout_state = (env_state, obsv, rng)
             return rollout_state, transition
 
-        if length is None:
-            length = self.rollout_length
+        return jax.lax.scan(env_step, rollout_state, None, self.rollout_length)
 
-        # Do rollout
-        rollout_state, trajectory_batch = jax.lax.scan(
-            env_step, rollout_state, None, length
+    def _update_agent(
+        self, key: PRNGKeyArray, agent: DQNAgent, buffer: TransitionBuffer
+    ) -> DQNAgent:
+        """`num_updates` gradient steps, each on its own freshly sampled batch."""
+
+        def scan_fn(carry, _):
+            agent, rng = carry
+            rng, sample_key = jax.random.split(rng)
+            minibatch = buffer.sample(sample_key, with_next_obs=True)
+            minibatch = minibatch.normalize(agent.normalizer)
+            return (agent.update_params(minibatch), rng), None
+
+        (updated_agent, _), _ = jym.filter_scan(
+            scan_fn, (agent, key), None, length=self.num_updates
         )
-
-        return rollout_state, trajectory_batch
+        return updated_agent
 
 
 class DQNAgent(RLAgent):
@@ -278,19 +267,16 @@ class DQNAgent(RLAgent):
     def update_params(self, batch: Transition):
         @eqx.filter_grad
         def __dqn_loss(params: QValueNetwork, train_batch: Transition):
-            q_out_1 = jax.vmap(params)(train_batch.observation)
-            q_taken = jym.tree.gather_actions(q_out_1, train_batch.action)
-            q_taken = jym.tree.batch_mean(q_taken)
+            q = QValue(jax.vmap(params)(train_batch.observation))
+            q_taken = jax.vmap(lambda q, a: q.gather(a))(q, train_batch.action)
             q_loss = optax.losses.squared_error(q_taken, target)
-            return jym.tree.mean(q_loss)
+            return jnp.mean(q_loss)
 
         trainer = self.trainer
 
         # Compute target
-        q_target_output = jax.vmap(self.critic_target)(batch.next_observation)
-        q_target_output = jym.tree.batch_mean(
-            jax.tree.map(lambda q: jnp.max(q, axis=-1), q_target_output)
-        )
+        q_target_output = QValue(jax.vmap(self.critic_target)(batch.next_observation))
+        q_target_output = jax.vmap(lambda q: q.max())(q_target_output)
         target = batch.reward + (1 - batch.terminated) * trainer.gamma * q_target_output
 
         grads = __dqn_loss(self.critic, batch)
