@@ -199,17 +199,13 @@ class DQN(RLAlgorithm["DQNAgent"]):
     ) -> DQNAgent:
         """`num_updates` gradient steps, each on its own freshly sampled batch."""
 
-        def scan_fn(carry, _):
-            agent, rng = carry
-            rng, sample_key = jax.random.split(rng)
-            minibatch = buffer.sample(sample_key, with_next_obs=True)
-            minibatch = minibatch.normalize(agent.normalizer)
-            return (agent.update_params(minibatch), rng), None
+        def update_step(agent, key):
+            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+            return agent.update_params(batch), None
 
-        (updated_agent, _), _ = jym.filter_scan(
-            scan_fn, (agent, key), None, length=self.num_updates
-        )
-        return updated_agent
+        keys = jax.random.split(key, self.num_updates)
+        agent, _ = jym.filter_scan(update_step, agent, keys)
+        return agent
 
 
 class DQNAgent(RLAgent):
