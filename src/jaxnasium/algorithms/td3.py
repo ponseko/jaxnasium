@@ -30,11 +30,29 @@ logger = logging.getLogger(__name__)
 _DDPG_ACTION_HEAD = eqx.Partial(default_action_head, continuous=TanhDeterministicHead)
 
 
+def _add_noise(key, action, action_space, noise):
+    """Gaussian noise, clipped"""
+
+    def add_noise(a, space: jym.Box, k):
+        low, high = jnp.asarray(space.low), jnp.asarray(space.high)
+        eps = noise * jax.random.normal(k, a.shape)
+        return jnp.clip(a + eps * (high - low) / 2.0, low, high)
+
+    keys = jym.tree.split_key_like(key, action)
+    return jax.tree.map(add_noise, action, action_space, keys)
+
+
+def _first_critic(critics):
+    """Q1 of the critic ensemble (stacked along axis 0)."""
+    return jax.tree.map(lambda x: x[0] if eqx.is_array(x) else x, critics)
+
+
 class DDPG(RLAlgorithm["DDPGAgent"]):
     learning_rate_actor_start: float = 3e-4
     learning_rate_actor_end: float | None = eqx.field(static=True, default=None)
-    learning_rate_critic_start: float = 3e-4
-    learning_rate_critic_end: float | None = eqx.field(static=True, default=None)
+    learning_rate_critics_start: float = 3e-4
+    learning_rate_critics_end: float | None = eqx.field(static=True, default=None)
+    num_critics: int = eqx.field(static=True, default=2)  # clipped double-Q, DDPG has 1
     exploration_noise_start: float = 0.1
     exploration_noise_end: float | None = eqx.field(static=True, default=None)
     exploration_fraction: float = eqx.field(static=True, default=0.1)
@@ -42,7 +60,8 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
     gamma: float = 0.99
     max_grad_norm: float = 10.0
     update_every: int = eqx.field(static=True, default=128)
-    num_updates: int = eqx.field(static=True, default=8)
+    critics_num_updates: int = eqx.field(static=True, default=16)
+    actor_num_updates: int = eqx.field(static=True, default=8)
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
     batch_size: int = eqx.field(static=True, default=256)
     warmup_steps: int = eqx.field(static=True, default=10_000)
@@ -66,7 +85,7 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
         return Schedule(
             self.exploration_noise_start,
             self.exploration_noise_end,
-            max(1, int(self.exploration_fraction * self.num_training_updates)),
+            max(1, int(self.exploration_fraction * self.num_training_updates_critics)),
         )
 
     @property
@@ -74,7 +93,7 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
         learning_rate = Schedule(
             self.learning_rate_actor_start,
             self.learning_rate_actor_end,
-            self.num_training_updates,
+            self.num_training_updates_actor,
         )
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
@@ -82,11 +101,11 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
         )
 
     @property
-    def critic_optimizer(self):
+    def critics_optimizer(self):
         learning_rate = Schedule(
-            self.learning_rate_critic_start,
-            self.learning_rate_critic_end,
-            self.num_training_updates,
+            self.learning_rate_critics_start,
+            self.learning_rate_critics_end,
+            self.num_training_updates_critics,
         )
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
@@ -106,8 +125,12 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
         return int(self.update_every // self.num_envs)
 
     @property
-    def num_training_updates(self):
-        return self.num_iterations * self.num_updates
+    def num_training_updates_actor(self):
+        return self.num_iterations * self.actor_num_updates
+
+    @property
+    def num_training_updates_critics(self):
+        return self.num_iterations * self.critics_num_updates
 
     @eqx.filter_jit
     def train(
@@ -174,7 +197,7 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
         return runner_state, metric
 
     def collect_rollout(self, agent: DDPGAgent, env: Environment, rollout_state):
-        update_count = jym.tree.get_first(agent.critic_optimizer_state, "count")
+        update_count = jym.tree.get_first(agent.critics_optimizer_state, "count")
         get_action = partial(
             agent.get_action, noise=self.exploration_noise_schedule(update_count)
         )
@@ -211,21 +234,20 @@ class DDPG(RLAlgorithm["DDPGAgent"]):
     def _update_agent(
         self, key: PRNGKeyArray, agent: DDPGAgent, buffer: TransitionBuffer
     ) -> DDPGAgent:
-        """`num_updates` critic + actor steps, each on its own freshly sampled batch."""
+        def critics_step(agent, key):
+            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+            return agent.update_critics_params(batch), None
 
-        def scan_fn(carry, _):
-            agent, rng = carry
-            rng, sample_key = jax.random.split(rng)
-            minibatch = buffer.sample(sample_key, with_next_obs=True)
-            minibatch = minibatch.normalize(agent.normalizer)
-            agent = agent.update_critic_params(minibatch)
-            agent = agent.update_actor_params(minibatch)
-            return (agent, rng), None
+        def actor_step(agent, key):
+            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+            return agent.update_actor_params(batch), None
 
-        (updated_agent, _), _ = jym.filter_scan(
-            scan_fn, (agent, key), None, length=self.num_updates
-        )
-        return updated_agent
+        critics_key, actor_key = jax.random.split(key)
+        critics_keys = jax.random.split(critics_key, self.critics_num_updates)
+        agent, _ = jym.filter_scan(critics_step, agent, critics_keys)
+        actor_keys = jax.random.split(actor_key, self.actor_num_updates)
+        agent, _ = jym.filter_scan(actor_step, agent, actor_keys)
+        return agent
 
 
 class DDPGAgent(RLAgent):
@@ -233,10 +255,10 @@ class DDPGAgent(RLAgent):
 
     actor: ActorNetwork
     actor_target: ActorNetwork
-    critic: QValueNetwork
-    critic_target: QValueNetwork
+    critics: QValueNetwork
+    critics_target: QValueNetwork
     actor_optimizer_state: optax.OptState
-    critic_optimizer_state: optax.OptState
+    critics_optimizer_state: optax.OptState
     normalizer: Normalizer
     action_space: PyTree[jym.Box] = eqx.field(static=True)
 
@@ -255,20 +277,23 @@ class DDPGAgent(RLAgent):
             key=actor_key,
             **actor_kwargs,
         )
-        self.critic = QValueNetwork(
-            env.observation_space,
-            env.action_space,
-            key=critic_key,
-            **trainer.critic_kwargs,
-        )
+        critics_keys = jax.random.split(critic_key, trainer.num_critics)
+        self.critics = eqx.filter_vmap(
+            lambda key: QValueNetwork(
+                env.observation_space,
+                env.action_space,
+                key=key,
+                **trainer.critic_kwargs,
+            )
+        )(critics_keys)
         self.actor_target = self.actor
-        self.critic_target = self.critic
+        self.critics_target = self.critics
 
         self.actor_optimizer_state = trainer.actor_optimizer.init(
             eqx.filter(self.actor, eqx.is_inexact_array)
         )
-        self.critic_optimizer_state = trainer.critic_optimizer.init(
-            eqx.filter(self.critic, eqx.is_inexact_array)
+        self.critics_optimizer_state = trainer.critics_optimizer.init(
+            eqx.filter(self.critics, eqx.is_inexact_array)
         )
 
         self.normalizer = Normalizer(
@@ -290,64 +315,60 @@ class DDPGAgent(RLAgent):
             assert noise == 0.0, "Non-zero noise for deterministic action"
         observation = self.normalizer.normalize_obs(observation)
         action = self.actor(observation).mode()
-
-        def add_noise(a, space: jym.Box, k):
-            low, high = jnp.asarray(space.low), jnp.asarray(space.high)
-            scale = noise * (high - low) / 2.0
-            return jnp.clip(a + scale * jax.random.normal(k, a.shape), low, high)
-
-        keys = jym.tree.split_key_like(key, action)
-        return jax.tree.map(add_noise, action, self.action_space, keys)
+        return _add_noise(key, action, self.action_space, noise)
 
     def get_value(self, observation: PyTree):
         observation = self.normalizer.normalize_obs(observation)
         action = self.actor(observation).mode()
-        return QValue(self.critic(observation, action)).gather(action)
+        critic = _first_critic(self.critics)
+        return QValue(critic(observation, action)).gather(action)
 
     def update_normalizer(self, batch: Transition):
         return self.replace(normalizer=self.normalizer.update(batch))
 
-    def update_critic_params(self, batch: Transition):
+    def update_critics_params(self, batch: Transition):
         @eqx.filter_grad
-        def __critic_loss(params: QValueNetwork):
-            q = QValue(jax.vmap(params)(batch.observation, batch.action))
+        def __critic_loss(critic: QValueNetwork):
+            q = QValue(jax.vmap(critic)(batch.observation, batch.action))
             q_taken = jax.vmap(lambda q, a: q.gather(a))(q, batch.action)
             q_loss = optax.losses.squared_error(q_taken, target)
             return jnp.mean(q_loss)
 
+        def __target_q(critic: QValueNetwork):
+            q = QValue(jax.vmap(critic)(batch.next_observation, next_action))
+            return jax.vmap(lambda q, a: q.gather(a))(q, next_action)
+
         trainer = self.trainer
 
-        # Compute target: Q'(s', mu'(s'))
+        # Compute target: min_i Q'_i(s', mu'(s'))
         next_action = jax.vmap(self.actor_target)(batch.next_observation).mode()
-        q_next = QValue(
-            jax.vmap(self.critic_target)(batch.next_observation, next_action)
-        )
-        q_next = jax.vmap(lambda q, a: q.gather(a))(q_next, next_action)
+        q_next = eqx.filter_vmap(__target_q)(self.critics_target).min(axis=0)
         target = batch.reward + (1 - batch.terminated) * trainer.gamma * q_next
 
-        grads = __critic_loss(self.critic)
-        updates, optimizer_state = trainer.critic_optimizer.update(
+        grads = eqx.filter_vmap(__critic_loss)(self.critics)
+        updates, optimizer_state = trainer.critics_optimizer.update(
             grads,
-            self.critic_optimizer_state,
-            eqx.filter(self.critic, eqx.is_inexact_array),
+            self.critics_optimizer_state,
+            eqx.filter(self.critics, eqx.is_inexact_array),
         )
-        new_critic = eqx.apply_updates(self.critic, updates)
+        new_critics = eqx.apply_updates(self.critics, updates)
 
-        # update target critic
-        new_critic_target = jym.filter_polyak_update(
-            new_critic, self.critic_target, trainer.tau
+        # update target critics
+        new_critics_target = jym.filter_polyak_update(
+            new_critics, self.critics_target, trainer.tau
         )
         return self.replace(
-            critic=new_critic,
-            critic_target=new_critic_target,
-            critic_optimizer_state=optimizer_state,
+            critics=new_critics,
+            critics_target=new_critics_target,
+            critics_optimizer_state=optimizer_state,
         )
 
     def update_actor_params(self, batch: Transition):
         @eqx.filter_grad
         def __actor_loss(actor: ActorNetwork):
             action = jax.vmap(actor)(batch.observation).mode()
-            q = QValue(jax.vmap(self.critic)(batch.observation, action))
+            critic = _first_critic(self.critics)  # Q1 only, as in TD3
+            q = QValue(jax.vmap(critic)(batch.observation, action))
             # nothing is gathered in Box spaces(no-op), but composites are combined in gather():
             q_taken = jax.vmap(lambda q, a: q.gather(a))(q, action)
             return -jnp.mean(q_taken)
