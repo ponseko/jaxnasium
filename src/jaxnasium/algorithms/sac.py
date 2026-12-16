@@ -232,36 +232,24 @@ class SAC(RLAlgorithm["SACAgent"]):
         return jax.lax.scan(env_step, rollout_state, None, self.rollout_length)
 
     def _update_agent(
-        self, key: PRNGKeyArray, current_agent: SACAgent, buffer: TransitionBuffer
+        self, key: PRNGKeyArray, agent: SACAgent, buffer: TransitionBuffer
     ) -> SACAgent:
-        def _scan_update(update_fn, update_key, agent, num_updates):
-            def scan_fn(carry, _):
-                agent, rng = carry
-                rng, sample_key, update_step_key = jax.random.split(rng, 3)
-                minibatch = buffer.sample(sample_key, with_next_obs=True)
-                minibatch = minibatch.normalize(agent.normalizer)
-                agent = update_fn(agent, update_step_key, minibatch)
-                return (agent, rng), None
+        def critics_step(agent, key):
+            key, update_key = jax.random.split(key)
+            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+            return agent.update_critics_params(update_key, batch), None
 
-            (updated_agent, _), _ = jym.filter_scan(
-                scan_fn, (agent, update_key), None, length=num_updates
-            )
-            return updated_agent
+        def actor_step(agent, key):
+            key, update_key = jax.random.split(key)
+            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+            return agent.update_actor_and_alpha(update_key, batch), None
 
-        critic_key, actor_key = jax.random.split(key)
-        updated_agent = _scan_update(
-            lambda agent, *args: agent.update_critics_params(*args),
-            critic_key,
-            current_agent,
-            self.critics_num_updates,
-        )
-        updated_agent = _scan_update(
-            lambda agent, *args: agent.update_actor_and_alpha(*args),
-            actor_key,
-            updated_agent,
-            self.actor_num_updates,
-        )
-        return updated_agent
+        critics_key, actor_key = jax.random.split(key)
+        critics_keys = jax.random.split(critics_key, self.critics_num_updates)
+        agent, _ = jym.filter_scan(critics_step, agent, critics_keys)
+        actor_keys = jax.random.split(actor_key, self.actor_num_updates)
+        agent, _ = jym.filter_scan(actor_step, agent, actor_keys)
+        return agent
 
 
 class SACAgent(RLAgent):
