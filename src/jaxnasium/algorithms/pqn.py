@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -38,6 +40,9 @@ class PQN(RLAlgorithm["PQNAgent"]):
     """ Fraction of `total_timesteps` over which epsilon anneals from start to end. """
     gamma: float = 0.99
     max_grad_norm: float = 10.0
+    optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
+        static=True, default=partial(optax.adam, eps=1e-5)
+    )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
     q_lambda: float = 0.65
 
     total_timesteps: int = eqx.field(static=True, default=int(1e6))
@@ -70,7 +75,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
         learning_rate = optax.linear_schedule(start, end, self.num_training_updates)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import distrax
@@ -58,6 +60,9 @@ class SAC(RLAlgorithm["SACAgent"]):
 
     gamma: float = 0.99
     max_grad_norm: float = 10.0
+    optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
+        static=True, default=partial(optax.adam, eps=1e-5)
+    )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
     update_every: int = eqx.field(static=True, default=128)
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
     warmup_steps: int = eqx.field(static=True, default=10_000)
@@ -92,7 +97,7 @@ class SAC(RLAlgorithm["SACAgent"]):
         learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property
@@ -103,7 +108,7 @@ class SAC(RLAlgorithm["SACAgent"]):
         learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property

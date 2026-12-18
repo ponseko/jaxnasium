@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -40,6 +42,9 @@ class DQN(RLAlgorithm["DQNAgent"]):
     """ Fraction of `total_timesteps` over which epsilon anneals from start to end. """
     gamma: float = 0.99
     max_grad_norm: float = 10.0
+    optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
+        static=True, default=partial(optax.adam, eps=1e-5)
+    )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
     update_every: int = eqx.field(static=True, default=256)
     num_updates: int = eqx.field(static=True, default=8)
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
@@ -72,7 +77,7 @@ class DQN(RLAlgorithm["DQNAgent"]):
         learning_rate = optax.linear_schedule(start, end, self.num_training_updates)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -36,6 +37,9 @@ class PPO(RLAlgorithm["PPOAgent"]):
     gamma: float = 0.99
     gae_lambda: float = 0.95
     max_grad_norm: float = 10.0
+    optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
+        static=True, default=partial(optax.adam, eps=1e-5)
+    )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
     clip_coef: float = 0.2
     clip_coef_vf: float = 10.0
     vf_coef: float = 0.25
@@ -70,7 +74,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
         learning_rate = optax.linear_schedule(start, end, self.num_training_updates)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property
