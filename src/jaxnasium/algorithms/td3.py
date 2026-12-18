@@ -157,7 +157,7 @@ class TD3(RLAlgorithm["TD3Agent"]):
         buffer = buffer.insert(dummy_trajectory)  # Add minimum data to the buffer
 
         # Update the normalizer with the warmup data.
-        agent = agent.update_normalizer(dummy_trajectory)
+        agent = agent.replace(normalizer=agent.normalizer.update(dummy_trajectory))
 
         def train_step(runner_state, iter):
             runner_state, metrics = self.train_iteration(runner_state, iter, env=env)
@@ -191,7 +191,7 @@ class TD3(RLAlgorithm["TD3Agent"]):
 
         # Add new data to buffer & Sample update batch from the buffer
         buffer = buffer.insert(trajectory_batch)
-        agent = agent.update_normalizer(trajectory_batch)
+        agent = agent.replace(normalizer=agent.normalizer.update(trajectory_batch))
 
         rng, update_key = jax.random.split(rng)
         agent = self._update_agent(update_key, agent, buffer)
@@ -326,9 +326,6 @@ class TD3Agent(RLAgent):
         action = self.actor(observation).mode()
         critic = _first_critic(self.critics)
         return QValue(critic(observation, action)).gather(action)
-
-    def update_normalizer(self, batch: Transition):
-        return self.replace(normalizer=self.normalizer.update(batch))
 
     def update_critics_params(self, key, batch: Transition):
         @eqx.filter_grad
