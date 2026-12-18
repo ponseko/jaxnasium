@@ -1,10 +1,10 @@
-from jaxnasium.algorithms import DQN, PPO, PQN, SAC
+from jaxnasium.algorithms import DQN, PPO, PQN, SAC, TD3
 from jaxnasium.algorithms.architectures import MLP
 from jaxnasium.wrappers import Wrapper
 from jaxnasium.wrappers._wrappers import FlattenActionSpaceWrapper
 
 DISCRETE_ALGS = [PPO, PQN, DQN, SAC]
-CONTINUOUS_ALGS = [PPO, SAC]
+CONTINUOUS_ALGS = [PPO, SAC, TD3]
 
 
 LEARN_CONFIG_DISCRETE: dict[type, dict] = {
@@ -17,6 +17,12 @@ LEARN_CONFIG_DISCRETE: dict[type, dict] = {
 LEARN_CONFIG_CONTINUOUS: dict[type, dict] = {
     PPO: {"total_timesteps": 100_000},
     SAC: {"total_timesteps": 100_000, "critics_num_updates": 8, "batch_size": 256},
+    TD3: {
+        "total_timesteps": 100_000,
+        "critics_num_updates": 8,
+        "actor_num_updates": 4,
+        "batch_size": 256,
+    },
 }
 
 # Optional wrappers applied before environment use.

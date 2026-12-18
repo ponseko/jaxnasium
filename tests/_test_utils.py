@@ -12,7 +12,7 @@ import pytest
 from _consts import AGENT_MIN_CONFIG, ENV_WRAPPERS, KNOWN_FAILURES, SKIP_AGENT_ENVS
 
 import jaxnasium as jym
-from jaxnasium.algorithms import DQN, PPO, PQN, SAC, RLAgent, RLAlgorithm
+from jaxnasium.algorithms import DQN, PPO, PQN, SAC, TD3, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import Transition
 
 SEED = jax.random.PRNGKey(0)
@@ -116,6 +116,8 @@ def get_valid_test_algs(env: jym.Environment) -> list[type[RLAlgorithm]]:
         partial[PPO](PPO, **AGENT_MIN_CONFIG),
         partial[SAC](SAC, **AGENT_MIN_CONFIG, critics_num_updates=1),
     ]
+    if all(isinstance(s, jym.Box) for s in jax.tree.leaves(env.action_space)):
+        algs.append(partial[TD3](TD3, **AGENT_MIN_CONFIG))
     if not _has_continuous_action_space(env):
         NO_ACTOR_AGENT_MIN_CONFIG = {
             k: v for k, v in AGENT_MIN_CONFIG.items() if k != "actor_kwargs"
@@ -168,6 +170,9 @@ def _run_agent_update(agent: Any, batch: Transition, key: jax.Array):
     if isinstance(agent.trainer, SAC):
         eqx.filter_eval_shape(agent.update_critics_params, key, batch)
         eqx.filter_eval_shape(agent.update_actor_and_alpha, key, batch)
+    elif isinstance(agent.trainer, TD3):
+        eqx.filter_eval_shape(agent.update_critics_params, key, batch)
+        eqx.filter_eval_shape(agent.update_actor_params, batch)
     else:
         eqx.filter_eval_shape(agent.update_params, batch)
 
@@ -271,8 +276,8 @@ def _check_env_rollout(env: jym.Environment, env_id: str) -> None:
     rewards = jax.tree.leaves(timesteps.reward)
     assert all(np.isfinite(r).all() for r in rewards), f"Non-finite reward in {env_id}"
     observations = [*jax.tree.leaves(obs), *jax.tree.leaves(timesteps.observation)]
-    assert not any(np.isnan(o).any() for o in observations), (
-        f"NaN observation in {env_id}"
+    assert all(np.isfinite(o).all() for o in observations), (
+        f"Non-finite observation in {env_id}"
     )
 
 

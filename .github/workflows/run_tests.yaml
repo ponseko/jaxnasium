@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        alg: [PPO, PQN, DQN, SAC]
+        alg: [PPO, PQN, DQN, SAC, TD3]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
