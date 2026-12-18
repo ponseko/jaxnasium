@@ -17,7 +17,6 @@ from jaxnasium._environment import ORIGINAL_OBSERVATION_KEY
 from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
-    Schedule,
     Transition,
     scan_minibatch_epoch,
 )
@@ -60,15 +59,15 @@ class PPO(RLAlgorithm["PPOAgent"]):
 
     @property
     def ent_coef_schedule(self):
-        return Schedule(
-            self.ent_coef_start, self.ent_coef_end, self.num_training_updates
-        )
+        start, end = self.ent_coef_start, self.ent_coef_end
+        end = start if end is None else end
+        return optax.linear_schedule(start, end, self.num_training_updates)
 
     @property
     def optimizer(self):
-        learning_rate = Schedule(
-            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
-        )
+        start, end = self.learning_rate_start, self.learning_rate_end
+        end = start if end is None else end
+        learning_rate = optax.linear_schedule(start, end, self.num_training_updates)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=learning_rate, eps=1e-4),
@@ -104,7 +103,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
             num_envs=self.num_envs, num_steps=max(1, self.warmup_steps // self.num_envs)
         )
         warmup_state, warmup_trajectory = warmup.collect_rollout(env, rollout_key)
-        agent = agent.update_normalizer(warmup_trajectory)
+        agent = agent.replace(normalizer=agent.normalizer.update(warmup_trajectory))
 
         def train_step(runner_state, iter):
             runner_state, metrics = self.train_iteration(runner_state, iter, env=env)
@@ -138,7 +137,7 @@ class PPO(RLAlgorithm["PPOAgent"]):
 
         # Normalize the train_batch before updating the normalizer so stats are the same as during rollout
         train_batch = trajectory_batch.normalize(agent.normalizer)
-        agent = agent.update_normalizer(trajectory_batch)
+        agent = agent.replace(normalizer=agent.normalizer.update(trajectory_batch))
 
         # Calculate GAE and returns, add to trajectory batch
         advantages, returns = agent.compute_gae(train_batch)
@@ -257,9 +256,6 @@ class PPOAgent(RLAgent):
     def get_value(self, observation: PyTree):
         observation = self.normalizer.normalize_obs(observation)
         return self.critic(observation)
-
-    def update_normalizer(self, batch: Transition):
-        return self.replace(normalizer=self.normalizer.update(batch))
 
     def compute_gae(self, batch: Transition) -> tuple[Array, Array]:
         trainer = self.trainer

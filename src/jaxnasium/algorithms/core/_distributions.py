@@ -7,7 +7,7 @@ import distrax
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, PyTree
+from jaxtyping import Array, ArrayLike, Float, PyTree
 
 from ._q_values import QValue
 
@@ -172,7 +172,7 @@ def TanhNormalFactory(low, high) -> Callable[..., TanhNormal]:
 
 def _masked_epsilon_greedy(
     preferences: Array,
-    epsilon: float,
+    epsilon: ArrayLike,
     action_mask: Array,
     dtype: jnp.dtype | type[Any],
 ) -> distrax.Categorical:
@@ -198,7 +198,7 @@ def _masked_epsilon_greedy(
 def EpsilonGreedy(
     preference: QValue | PyTree[Array],
     *,
-    epsilon: float = 0.0,
+    epsilon: Float[ArrayLike, " "],
     action_mask: PyTree[Array] | None = None,
     dtype: jnp.dtype | type[Any] = int,
 ) -> distrax.Distribution:

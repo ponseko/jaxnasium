@@ -17,7 +17,6 @@ from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
     QValue,
-    Schedule,
     TanhNormalHead,
     Transition,
     TransitionBuffer,
@@ -37,13 +36,6 @@ def _as_categorical(action_dist) -> distrax.Categorical | None:
     while isinstance(action_dist, distrax.Independent):
         action_dist = action_dist.distribution
     return action_dist if isinstance(action_dist, distrax.Categorical) else None
-
-
-def _expected_log_prob(action_dist, log_prob):
-    """exact weighted for discrete, the sampled `log_prob` for continuous."""
-    if (dist := _as_categorical(action_dist)) is not None:
-        return (dist.probs * jax.nn.log_softmax(dist.logits)).sum()
-    return log_prob
 
 
 class SAC(RLAlgorithm["SACAgent"]):
@@ -88,19 +80,16 @@ class SAC(RLAlgorithm["SACAgent"]):
 
     @property
     def target_entropy_scale_schedule(self):
-        return Schedule(
-            self.target_entropy_scale_start,
-            self.target_entropy_scale_end,
-            self.num_training_updates_actor,
-        )
+        start, end = self.target_entropy_scale_start, self.target_entropy_scale_end
+        end = start if end is None else end
+        return optax.linear_schedule(start, end, self.num_training_updates_actor)
 
     @property
     def actor_optimizer(self):  # also for alpha
-        learning_rate = Schedule(
-            self.learning_rate_actor_start,
-            self.learning_rate_actor_end,
-            self.num_training_updates_actor,
-        )
+        start, end = self.learning_rate_actor_start, self.learning_rate_actor_end
+        end = start if end is None else end
+        steps = self.num_training_updates_actor
+        learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=learning_rate, eps=1e-4),
@@ -108,11 +97,10 @@ class SAC(RLAlgorithm["SACAgent"]):
 
     @property
     def critics_optimizer(self):
-        learning_rate = Schedule(
-            self.learning_rate_critics_start,
-            self.learning_rate_critics_end,
-            self.num_training_updates_critics,
-        )
+        start, end = self.learning_rate_critics_start, self.learning_rate_critics_end
+        end = start if end is None else end
+        steps = self.num_training_updates_critics
+        learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=learning_rate, eps=1e-4),
@@ -160,7 +148,7 @@ class SAC(RLAlgorithm["SACAgent"]):
         buffer = buffer.insert(dummy_trajectory)  # Add minimum data to the buffer
 
         # Update the normalizer with the warmup data.
-        agent = agent.update_normalizer(dummy_trajectory)
+        agent = agent.replace(normalizer=agent.normalizer.update(dummy_trajectory))
 
         def train_step(runner_state, iter):
             runner_state, metrics = self.train_iteration(runner_state, iter, env=env)
@@ -193,7 +181,7 @@ class SAC(RLAlgorithm["SACAgent"]):
         trajectory_batch = trajectory_batch.without_log_info()
 
         buffer = buffer.insert(trajectory_batch)
-        agent = agent.update_normalizer(trajectory_batch)
+        agent = agent.replace(normalizer=agent.normalizer.update(trajectory_batch))
 
         # Update
         key, rng = jax.random.split(rng)
@@ -311,9 +299,6 @@ class SACAgent(RLAgent):
             return action_dist.mode()
         return action_dist.sample(seed=key)
 
-    def update_normalizer(self, batch: Transition):
-        return self.replace(normalizer=self.normalizer.update(batch))
-
     def _ensemble_q(self, critics: QValueNetwork, obs, action) -> PyTree[Array]:
         """Q-values of every critic in the ensemble (axis 0), for a single sample."""
         return eqx.filter_vmap(lambda critic: critic(obs, action))(critics)
@@ -330,6 +315,12 @@ class SACAgent(RLAgent):
         # min-trick (clipped double-Q) for continuous actions, but regular ensamble mean for discrete:
         q = jax.tree.map(lambda q: q.min(axis=0) if q.ndim == 1 else q.mean(axis=0), _q)
         expected_q = QValue(q).expect(action_dist)
+
+        def _expected_log_prob(action_dist, log_prob):
+            if (dist := _as_categorical(action_dist)) is not None:
+                return (dist.probs * jax.nn.log_softmax(dist.logits)).sum()
+            return log_prob  # continuous
+
         log_prob = jym.tree.map_distribution(_expected_log_prob, action_dist, log_prob)
         log_prob = jym.tree.sum(log_prob)
         return expected_q - jnp.exp(self.log_alpha) * log_prob, log_prob

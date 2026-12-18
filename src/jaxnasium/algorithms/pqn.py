@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -19,7 +18,6 @@ from jaxnasium.algorithms.core import (
     EpsilonGreedy,
     Normalizer,
     QValue,
-    Schedule,
     Transition,
     scan_minibatch_epoch,
 )
@@ -61,17 +59,15 @@ class PQN(RLAlgorithm["PQNAgent"]):
     @property
     def epsilon_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
-        return Schedule(
-            self.epsilon_start,
-            self.epsilon_end,
-            max(1, int(self.exploration_fraction * self.num_training_updates)),
-        )
+        end = self.epsilon_start if self.epsilon_end is None else self.epsilon_end
+        steps = max(1, int(self.exploration_fraction * self.num_training_updates))
+        return optax.linear_schedule(self.epsilon_start, end, steps)
 
     @property
     def optimizer(self):
-        learning_rate = Schedule(
-            self.learning_rate_start, self.learning_rate_end, self.num_training_updates
-        )
+        start, end = self.learning_rate_start, self.learning_rate_end
+        end = start if end is None else end
+        learning_rate = optax.linear_schedule(start, end, self.num_training_updates)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=learning_rate, eps=1e-4),
@@ -107,7 +103,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
             num_envs=self.num_envs, num_steps=max(1, self.warmup_steps // self.num_envs)
         )
         warmup_state, warmup_trajectory = warmup.collect_rollout(env, rollout_key)
-        agent = agent.update_normalizer(warmup_trajectory)
+        agent = agent.replace(normalizer=agent.normalizer.update(warmup_trajectory))
 
         def train_step(runner_state, iter):
             runner_state, metrics = self.train_iteration(runner_state, iter, env=env)
@@ -122,18 +118,13 @@ class PQN(RLAlgorithm["PQNAgent"]):
         return updated_agent, metrics
 
     def collect_rollout(self, agent: PQNAgent, env: Environment, rollout_state):
-        update_count = jym.tree.get_first(agent.optimizer_state, "count")
-        get_action = partial(
-            agent.get_action, epsilon=self.epsilon_schedule(update_count)
-        )
-
         def env_step(rollout_state, _):
             env_state, last_obs, rng = rollout_state
             rng, sample_key, step_key = jax.random.split(rng, 3)
 
             # select an action
             sample_key = jax.random.split(sample_key, self.num_envs)
-            action = jax.vmap(get_action)(sample_key, last_obs)
+            action = jax.vmap(agent.get_action)(sample_key, last_obs)
 
             # take a step in the environment
             step_key = jax.random.split(step_key, self.num_envs)
@@ -178,7 +169,7 @@ class PQN(RLAlgorithm["PQNAgent"]):
 
         # Normalize the train_batch before updating the normalizer so stats are the same as during rollout
         train_batch = trajectory_batch.normalize(agent.normalizer)
-        agent = agent.update_normalizer(trajectory_batch)
+        agent = agent.replace(normalizer=agent.normalizer.update(trajectory_batch))
 
         # Calculate Qlambda returns, add to trajectory batch
         returns = agent.compute_q_lambda_returns(train_batch)
@@ -240,10 +231,11 @@ class PQNAgent(RLAgent):
         key: PRNGKeyArray,
         observation: PyTree,
         deterministic: bool = False,
-        epsilon: float = 0.0,
     ):
-        if deterministic:
-            assert epsilon == 0.0, "Non-zero epsilon for deterministic action"
+        epsilon = 0.0
+        if not deterministic:
+            update_count = jym.tree.get_first(self.optimizer_state, "count")
+            epsilon = self.trainer.epsilon_schedule(update_count)
         observation = self.normalizer.normalize_obs(observation)
         q_values = self.critic(observation)
         action_mask = getattr(observation, "action_mask", None)
@@ -253,9 +245,6 @@ class PQNAgent(RLAgent):
     def get_value(self, observation: PyTree):
         observation = self.normalizer.normalize_obs(observation)
         return self.critic(observation)
-
-    def update_normalizer(self, batch: Transition):
-        return self.replace(normalizer=self.normalizer.update(batch))
 
     def compute_q_lambda_returns(self, batch: Transition) -> Array:
         trainer = self.trainer

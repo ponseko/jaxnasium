@@ -11,7 +11,7 @@ from typing import Any, Generic, Literal, Self, cast
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float, PRNGKeyArray, PyTree
+from jaxtyping import Array, Float, PRNGKeyArray, PyTree, PyTreeDef
 from typing_extensions import TypeVar
 
 import jaxnasium as jym
@@ -472,6 +472,26 @@ class _SingleAgentEnvView:
         return getattr(self.env, name)
 
 
+def _split_trainer(trainer: RLAlgorithm[Any], agent_structure: PyTreeDef) -> PyTree:  # type: ignore
+    """A copy of `trainer` per agent, each with that agent's hyperparameters.
+    I.e. with `gamma={"agent_0": 0.9, ...}`, each agent's trainer will have its own `gamma` value."""
+    from jaxnasium.algorithms.core._multi_agent import to_per_agent
+
+    per_agent_fields = {
+        name: eqx.tree_flatten_one_level(to_per_agent(value, agent_structure))[0]
+        for name, value in trainer.__dict__.items()
+        if name != "auto_upgrade_multi_agent"
+    }
+    trainers = [
+        type(trainer)(
+            auto_upgrade_multi_agent=False,  # prevent infinite recursion
+            **{name: values[i] for name, values in per_agent_fields.items()},
+        )
+        for i in range(agent_structure.num_leaves)
+    ]
+    return jax.tree.unflatten(agent_structure, trainers)
+
+
 def _init_multi_agent(
     agent_type: type[RLAgent] | PyTree[type[RLAgent]],
     key: PRNGKeyArray,
@@ -492,24 +512,8 @@ def _init_multi_agent(
     envs = [_SingleAgentEnvView(env, a, o) for a, o in zip(action_spaces, obs_spaces)]
     envs = jax.tree.unflatten(agent_structure, envs)
 
-    # Also create a per-agent trainer that may have per agent hyperparemeters.
-    # I.e. with `gamma={"agent_0": 0.9, ...}`, each agent's trainer will have its own `gamma` value.
-    trainer_args = {}
-    for k, value in trainer.__dict__.items():
-        if k == "auto_upgrade_multi_agent":
-            continue  # prevent infinite recursion
-        trainer_args[k] = to_per_agent(value, agent_structure)
-    trainers = [
-        type(trainer)(
-            auto_upgrade_multi_agent=False,  # prevent infinite recursion
-            **{
-                key: eqx.tree_flatten_one_level(trainer_args[key])[0][i]
-                for key in trainer_args
-            },
-        )
-        for i in range(agent_structure.num_leaves)
-    ]
-    trainers = jax.tree.unflatten(agent_structure, trainers)
+    # Also a per-agent trainer, that may have per-agent hyperparameters
+    trainers = _split_trainer(trainer, agent_structure)
     agent_types = to_per_agent(agent_type, agent_structure)
 
     return MultiAgentWrapper(
