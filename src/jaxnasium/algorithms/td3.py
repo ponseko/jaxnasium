@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -16,7 +15,6 @@ from jaxnasium.algorithms import Random, RLAgent, RLAlgorithm
 from jaxnasium.algorithms.core import (
     Normalizer,
     QValue,
-    Schedule,
     TanhDeterministicHead,
     Transition,
     TransitionBuffer,
@@ -83,21 +81,19 @@ class TD3(RLAlgorithm["TD3Agent"]):
     )
 
     @property
-    def exploration_noise_schedule(self) -> Schedule:
+    def exploration_noise_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
-        return Schedule(
-            self.exploration_noise_start,
-            self.exploration_noise_end,
-            max(1, int(self.exploration_fraction * self.num_training_updates_critics)),
-        )
+        start, end = self.exploration_noise_start, self.exploration_noise_end
+        end = start if end is None else end
+        steps = self.exploration_fraction * self.num_training_updates_critics
+        return optax.linear_schedule(start, end, max(1, int(steps)))
 
     @property
     def actor_optimizer(self):
-        learning_rate = Schedule(
-            self.learning_rate_actor_start,
-            self.learning_rate_actor_end,
-            self.num_training_updates_actor,
-        )
+        start, end = self.learning_rate_actor_start, self.learning_rate_actor_end
+        end = start if end is None else end
+        steps = self.num_training_updates_actor
+        learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=learning_rate, eps=1e-4),
@@ -105,11 +101,10 @@ class TD3(RLAlgorithm["TD3Agent"]):
 
     @property
     def critics_optimizer(self):
-        learning_rate = Schedule(
-            self.learning_rate_critics_start,
-            self.learning_rate_critics_end,
-            self.num_training_updates_critics,
-        )
+        start, end = self.learning_rate_critics_start, self.learning_rate_critics_end
+        end = start if end is None else end
+        steps = self.num_training_updates_critics
+        learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             optax.adam(learning_rate=learning_rate, eps=1e-4),
@@ -200,18 +195,13 @@ class TD3(RLAlgorithm["TD3Agent"]):
         return runner_state, metric
 
     def collect_rollout(self, agent: TD3Agent, env: Environment, rollout_state):
-        update_count = jym.tree.get_first(agent.critics_optimizer_state, "count")
-        get_action = partial(
-            agent.get_action, noise=self.exploration_noise_schedule(update_count)
-        )
-
         def env_step(rollout_state, _):
             env_state, last_obs, rng = rollout_state
             rng, sample_key, step_key = jax.random.split(rng, 3)
 
             # select an action
             sample_key = jax.random.split(sample_key, self.num_envs)
-            action = jax.vmap(get_action)(sample_key, last_obs)
+            action = jax.vmap(agent.get_action)(sample_key, last_obs)
 
             # take a step in the environment
             step_key = jax.random.split(step_key, self.num_envs)
@@ -309,14 +299,12 @@ class TD3Agent(RLAgent):
         )
 
     def get_action(
-        self,
-        key: PRNGKeyArray,
-        observation: PyTree,
-        deterministic: bool = False,
-        noise: float = 0.0,
+        self, key: PRNGKeyArray, observation: PyTree, deterministic: bool = False
     ):
-        if deterministic:
-            assert noise == 0.0, "Non-zero noise for deterministic action"
+        noise = 0.0
+        if not deterministic:
+            update_count = jym.tree.get_first(self.critics_optimizer_state, "count")
+            noise = self.trainer.exploration_noise_schedule(update_count)
         observation = self.normalizer.normalize_obs(observation)
         action = self.actor(observation).mode()
         return _add_noise(key, action, self.action_space, noise)
