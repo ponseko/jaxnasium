@@ -105,7 +105,7 @@ def test_batched_via_vmap():
 
 def test_epsilon_greedy_and_map_distribution_accept_qvalue():
     q = QValue(DISCRETE)
-    sample = EpsilonGreedy(q).sample(seed=jax.random.PRNGKey(0))
+    sample = EpsilonGreedy(q, epsilon=0.0).sample(seed=jax.random.PRNGKey(0))
     assert int(sample["move"]) == 1 and jnp.array_equal(
         sample["grid"], jnp.array([1, 0])
     )
