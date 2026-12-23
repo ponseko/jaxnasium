@@ -426,12 +426,18 @@ class RLAgent(eqx.Module, metaclass=HackuinoxModule):
         """Save the current state (along with the trainer) to `file_path`. This uses `jaxon`
         internally to save the agent.
 
+        The trainer's `callbacks` are not saved, as these are often not importable (e.g. lambdas).
+        Pass them again when training a loaded agent: `agent.train(key, env, callbacks=...)`.
+
         Alternatively, serialization can be done like any other eqx.Module as described here:
         https://docs.kidger.site/equinox/examples/serialisation/
         """
         from jaxnasium.algorithms.core import save_agent
 
-        save_agent(file_path, self)
+        agent = self.with_hyperparams(
+            callbacks=(), log_function="unset", log_interval="unset"
+        )
+        save_agent(file_path, agent)
 
     @classmethod
     @collective

@@ -6,6 +6,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
+from _proxy_test_envs import make_proxy_env, obs_ma_dict_homogeneous
 from _test_utils import get_valid_test_algs
 
 import jaxnasium as jym
@@ -134,3 +135,23 @@ def test_cloudpickle_saving(tmp_path, test_alg_cls: type[jxalgs.RLAlgorithm]):
 
     # Remove the saved file after the test
     os.remove(save_path)
+
+
+@pytest.mark.parametrize(
+    "env", [TEST_ENV, make_proxy_env(obs_ma_dict_homogeneous, multi_agent=True)]
+)
+def test_callbacks_are_not_saved(tmp_path, env):
+    """Callbacks that cannot be imported (lambdas) should not make `save` fail."""
+    trainer = jxalgs.PPO(callbacks=(lambda *args: None,))
+    agent = trainer.init_agent(jax.random.PRNGKey(1), env)
+    agent.save(tmp_path / "callbacks.jaxon")
+
+    loaded = jxalgs.RLAgent.load(tmp_path / "callbacks.jaxon")
+    callbacks = [
+        x.callbacks
+        for x in jax.tree.leaves(
+            loaded, is_leaf=lambda x: isinstance(x, jxalgs.RLAlgorithm)
+        )
+        if isinstance(x, jxalgs.RLAlgorithm)
+    ]
+    assert callbacks and all(c == () for c in callbacks)
