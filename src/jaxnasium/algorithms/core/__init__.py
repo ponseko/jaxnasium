@@ -43,3 +43,9 @@ from ._transition import (
     Transition as Transition,
     n_step_to_cumulative_single_step as n_step_to_cumulative_single_step,
 )
+
+# Backwards compatibility
+CategoricalLayer = CategoricalHead
+NormalLayer = NormalHead
+TanhNormalLayer = TanhNormalHead
+QLayer = QHead
