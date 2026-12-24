@@ -6,7 +6,6 @@ https://openreview.net/pdf?id=uqv8-U4lKBe
 """
 
 import numpy as np
-import scipy.stats
 
 
 def iqm(scores) -> float:
@@ -19,7 +18,11 @@ def iqm(scores) -> float:
     Returns:
         The 25% trimmed mean.
     """
-    return float(scipy.stats.trim_mean(scores, 0.25, axis=None))  # type: ignore
+    scores = np.sort(scores, axis=None)
+    if np.isnan(scores).any():
+        return float("nan")  # would otherwise be sorted last and trimmed away
+    quarter = scores.size // 4
+    return float(scores[quarter : scores.size - quarter].mean())
 
 
 def optimality_gap(scores, baseline: float) -> float:
@@ -50,10 +53,7 @@ def probability_of_improvement(scores_x, scores_y) -> float:
     Returns:
         A probability in [0, 1]; 0.5 means the two are indistinguishable.
     """
-    statistic = scipy.stats.mannwhitneyu(
-        scores_x,
-        scores_y,
-        alternative="greater",
-        axis=None,  # type: ignore
-    ).statistic  # type: ignore
-    return float(statistic / (np.size(scores_x) * np.size(scores_y)))
+    x, y = np.ravel(scores_x)[:, None], np.ravel(scores_y)
+    if np.isnan(x).any() or np.isnan(y).any():
+        return float("nan")  # would otherwise count as losses
+    return float(np.mean((x > y) + 0.5 * (x == y)))  # a tie counts as half a win
