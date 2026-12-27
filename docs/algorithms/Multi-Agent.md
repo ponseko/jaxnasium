@@ -91,6 +91,24 @@ single-agent code.
             - trainer
             - with_hyperparams
 
+## DQN in turn-based Pgx games
+
+With a separate policy per player, DQN replays the action that Pgx executed.
+Each player's decision ends at their next turn or when the game ends. For example,
+if a player receives 0 on their move and loses on the opponent's next move,
+their last action gets a return of `-gamma`. If play continues instead, the
+two-step target bootstraps from that player's next observation with `gamma**2`.
+
+Replay capacity is still measured in environment steps. Each player samples
+completed decisions independently. Pending decisions carry across rollouts.
+A time limit without termination discards the unfinished decision so the reset
+observation cannot enter its target.
+
+Callbacks can sample the same decisions from the replay buffer. Check each
+player's `extra.ready` mask when there are no completed decisions or when
+sampling without replacement requests more decisions than are available.
+DQN excludes these padding rows from its loss.
+
 ## Mapping a function over agents
 
 `map_multi_agent` is the transformation underlying all of the above. It applies a
