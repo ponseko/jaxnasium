@@ -53,15 +53,18 @@ class PgxWrapper(Wrapper):
         action_mask = pgx_state.legal_action_mask
         reward = pgx_state.rewards.squeeze()
         obs = AgentObservation(observation, action_mask)
+        info = {"current_player": pgx_state.current_player}
         if self.multi_agent:
             obs = (obs,) * self._env.num_players
             reward = tuple(reward)
+            # current_player now names the next mover, who may be the same player.
+            info["pgx_acting_player"] = current_player_index
         timestep_step = TimeStep(
             observation=obs,
             reward=reward,
             terminated=pgx_state.terminated,
             truncated=pgx_state.truncated,
-            info={"current_player": pgx_state.current_player},
+            info=info,
         )
         timestep, state = self.auto_reset(reset_key, timestep_step, pgx_state)
         return timestep, state

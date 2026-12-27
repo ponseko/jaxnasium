@@ -23,6 +23,7 @@ _INTERNAL_INFO_KEYS = (
     "JAXMARL_ORIG_DONE",
     "DISCOUNT",
     "current_player",
+    "pgx_acting_player",
 )
 
 
