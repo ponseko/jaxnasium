@@ -4,9 +4,9 @@ import logging
 import warnings
 from abc import abstractmethod
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from types import EllipsisType
-from typing import Any, Generic, Literal, Self, cast
+from typing import Any, Generic, Self, cast
 
 import equinox as eqx
 import jax
@@ -24,9 +24,9 @@ from jaxnasium import (
     is_wrapped,
     unwrap_to,
 )
+from jaxnasium._internal._deprecate import convert_deprecated
 from jaxnasium.algorithms.core._logging import (
     Callback,
-    _legacy_callback,
     mean_episode_returns,
     print_returns,
 )
@@ -83,12 +83,6 @@ class RLAlgorithm(eqx.Module, Generic[TAgent]):
 
     multi_agent: bool = eqx.field(static=True, default=False, kw_only=True)
     auto_upgrade_multi_agent: bool = eqx.field(static=True, default=True, kw_only=True)
-    log_function: Callable | Literal["simple", "tqdm", "unset"] | None = eqx.field(
-        static=True, default="unset", kw_only=True
-    )
-    log_interval: int | float | Literal["unset"] = eqx.field(
-        static=True, default="unset", kw_only=True
-    )
     reduce_metrics_fn: Callable = eqx.field(
         static=True, default=mean_episode_returns, kw_only=True
     )
@@ -100,6 +94,10 @@ class RLAlgorithm(eqx.Module, Generic[TAgent]):
         static=True, default=None, kw_only=True
     )
 
+    # Deprecated
+    log_function: InitVar = eqx.field(default="unset", kw_only=True)
+    log_interval: InitVar = eqx.field(default="unset", kw_only=True)
+
     @abstractmethod
     def train(
         self, key: PRNGKeyArray, env: Environment, agent: Any = None
@@ -110,7 +108,8 @@ class RLAlgorithm(eqx.Module, Generic[TAgent]):
         """
         ...
 
-    def __post_init__(self):
+    def __post_init__(self, *init_vars):
+        convert_deprecated(self, *init_vars)
         self.callbacks = tuple(
             callback
             for item in self.callbacks
@@ -121,38 +120,15 @@ class RLAlgorithm(eqx.Module, Generic[TAgent]):
         elif self.reduce_metrics_fn is None:
             self.reduce_metrics_fn = _identity
         if getattr(self, "max_grad_norm", 0.0) is None:
-            self.max_grad_norm = float("inf")  # backwards compat
-
-    def __check_init__(self):
-        if self.log_function is None:
-            warnings.warn(
-                "`log_function` is deprecated, for now `log_function=None` disables all "
-                "`callbacks`, but the field will be removed in the future. Use `callbacks=()` instead.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-        elif self.log_function != "unset" or self.log_interval != "unset":
-            if "unset" in (self.log_function, self.log_interval):
-                raise ValueError(
-                    "`log_function` and `log_interval` are deprecated and only work "
-                    "together: use `callbacks` instead."
-                )
-            warnings.warn(
-                "`log_function` and `log_interval` are deprecated, use `callbacks` instead.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
+            self.max_grad_norm = float("inf")  # no clipping
 
     def run_callbacks(
         self, key: PRNGKeyArray, runner_state: Any, metrics: Any, iteration: Array
     ) -> None:
         """Runs all `callbacks` in order."""
-        if self.log_function is None:  # the deprecated way to disable all callbacks
-            return
-        log_callback = _legacy_callback(self.log_function, self.log_interval)
         callbacks = cast(tuple[Callable, ...], self.callbacks)  # expand `...`
         num_iterations = self.num_iterations  # pyright: ignore[reportAttributeAccessIssue]
-        for callback in (*log_callback, *callbacks):
+        for callback in callbacks:
             callback(key, runner_state, metrics, iteration + 1, num_iterations)
 
     @eqx.filter_jit
@@ -434,10 +410,7 @@ class RLAgent(eqx.Module, metaclass=HackuinoxModule):
         """
         from jaxnasium.algorithms.core import save_agent
 
-        agent = self.with_hyperparams(
-            callbacks=(), log_function="unset", log_interval="unset"
-        )
-        save_agent(file_path, agent)
+        save_agent(file_path, self.with_hyperparams(callbacks=()))
 
     @classmethod
     @collective

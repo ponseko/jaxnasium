@@ -220,11 +220,6 @@ class AlgorithmEvaluation:
         if self.evaluate_interval is not None:
             from jaxnasium.algorithms.core import Callback
 
-            if algorithm.log_function is None:
-                raise ValueError(
-                    "`evaluate_interval` needs callbacks, which `log_function=None` "
-                    "disables (use `callbacks=()` instead)."
-                )
             evaluate = partial(self._evaluate_interval, config, interval_evaluations)
             callback = Callback(evaluate, self.evaluate_interval)
             algorithm = replace(algorithm, callbacks=(*algorithm.callbacks, callback))

@@ -1,3 +1,5 @@
+from jaxnasium._internal._deprecate import raise_if_removed_from_core
+
 from ._buffer import (
     PrioritizedTransitionBuffer as PrioritizedTransitionBuffer,
     TransitionBuffer as TransitionBuffer,
@@ -49,3 +51,8 @@ CategoricalLayer = CategoricalHead
 NormalLayer = NormalHead
 TanhNormalLayer = TanhNormalHead
 QLayer = QHead
+
+
+def __getattr__(name: str):
+    raise_if_removed_from_core(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

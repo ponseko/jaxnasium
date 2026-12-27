@@ -12,7 +12,7 @@ from jaxnasium.eval import AlgorithmEvaluation, GridSearch, RandomSearch, Sweep
 OUTPUT_DIR = Path("results/sweep")
 SEARCH_KEY = jax.random.PRNGKey(1)
 
-DEFAULTS = {"total_timesteps": 1_000_000, "num_envs": 8, "log_function": None}
+DEFAULTS = {"total_timesteps": 1_000_000, "num_envs": 8, "callbacks": ()}
 
 
 def main():
