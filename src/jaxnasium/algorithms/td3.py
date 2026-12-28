@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -60,12 +62,15 @@ class TD3(RLAlgorithm["TD3Agent"]):
     """ Fraction of `total_timesteps` over which the noise anneals from start to end. """
     gamma: float = 0.99
     max_grad_norm: float = 10.0
-    update_every: int = eqx.field(static=True, default=128)
-    critics_num_updates: int = eqx.field(static=True, default=16)
-    actor_num_updates: int = eqx.field(static=True, default=8)
+    optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
+        static=True, default=partial(optax.adam, eps=1e-5)
+    )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
+    rollout_length: int = eqx.field(static=True, default=16)
+    utd_ratio: float = eqx.field(static=True, default=1 / 8)  # updates per env step
+    policy_delay: int = eqx.field(static=True, default=2)  # critic upd per actor upd
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
     batch_size: int = eqx.field(static=True, default=256)
-    warmup_steps: int = eqx.field(static=True, default=10_000)
+    warmup_steps: int = eqx.field(static=True, default=10_000)  # normalizer & buffer
     tau: float = 0.005
 
     total_timesteps: int = eqx.field(static=True, default=int(1e6))
@@ -85,29 +90,30 @@ class TD3(RLAlgorithm["TD3Agent"]):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         start, end = self.exploration_noise_start, self.exploration_noise_end
         end = start if end is None else end
-        steps = self.exploration_fraction * self.num_training_updates_critics
-        return optax.linear_schedule(start, end, max(1, int(steps)))
+        total_training_updates = self.num_iterations * self.num_critic_updates
+        steps = max(1, int(self.exploration_fraction * total_training_updates))
+        return optax.linear_schedule(start, end, steps)
 
     @property
     def actor_optimizer(self):
         start, end = self.learning_rate_actor_start, self.learning_rate_actor_end
         end = start if end is None else end
-        steps = self.num_training_updates_actor
+        steps = self.num_iterations * self.num_actor_updates
         learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property
     def critics_optimizer(self):
         start, end = self.learning_rate_critics_start, self.learning_rate_critics_end
         end = start if end is None else end
-        steps = self.num_training_updates_critics
+        steps = self.num_iterations * self.num_critic_updates
         learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
-            optax.adam(learning_rate=learning_rate, eps=1e-4),
+            self.optimizer_fn(learning_rate=learning_rate),
         )
 
     @property
@@ -115,20 +121,14 @@ class TD3(RLAlgorithm["TD3Agent"]):
         return int(self.total_timesteps // self.rollout_length // self.num_envs)
 
     @property
-    def rollout_length(self):
-        if self.update_every < self.num_envs:
-            raise ValueError(
-                f"`update_every` ({self.update_every}) must be >= `num_envs` ({self.num_envs})"
-            )
-        return int(self.update_every // self.num_envs)
+    def num_critic_updates(self):
+        """Critic updates per training iteration."""
+        return max(1, round(self.utd_ratio * self.rollout_length * self.num_envs))
 
     @property
-    def num_training_updates_actor(self):
-        return self.num_iterations * self.actor_num_updates
-
-    @property
-    def num_training_updates_critics(self):
-        return self.num_iterations * self.critics_num_updates
+    def num_actor_updates(self):
+        """Actor updates per training iteration."""
+        return max(1, self.num_critic_updates // self.policy_delay)
 
     @eqx.filter_jit
     def train(
@@ -224,23 +224,23 @@ class TD3(RLAlgorithm["TD3Agent"]):
 
         return jax.lax.scan(env_step, rollout_state, None, self.rollout_length)
 
-    def _update_agent(
-        self, key: PRNGKeyArray, agent: TD3Agent, buffer: TransitionBuffer
-    ) -> TD3Agent:
+    def _update_agent(self, key, agent: TD3Agent, buffer: TransitionBuffer) -> TD3Agent:
+        def sample_batch(key):
+            return buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+
         def critics_step(agent, key):
-            key, update_key = jax.random.split(key)
-            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
-            return agent.update_critics_params(update_key, batch), None
+            s_key, u_key = jax.random.split(key)
+            return agent.update_critics_params(u_key, sample_batch(s_key)), None
 
-        def actor_step(agent, key):
-            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
-            return agent.update_actor_params(batch), None
+        def update_step(agent, key):  # policy_delay critic updates + one actor update
+            num_critic_steps = self.num_critic_updates // self.num_actor_updates
+            keys = jax.random.split(key, num_critic_steps + 1)
+            agent, _ = jym.filter_scan(critics_step, agent, keys[:num_critic_steps])
+            agent, _ = agent.update_actor_params(sample_batch(keys[-1])), None
+            return agent, None
 
-        critics_key, actor_key = jax.random.split(key)
-        critics_keys = jax.random.split(critics_key, self.critics_num_updates)
-        agent, _ = jym.filter_scan(critics_step, agent, critics_keys)
-        actor_keys = jax.random.split(actor_key, self.actor_num_updates)
-        agent, _ = jym.filter_scan(actor_step, agent, actor_keys)
+        update_keys = jax.random.split(key, self.num_actor_updates)
+        agent, _ = jym.filter_scan(update_step, agent, update_keys)
         return agent
 
 
