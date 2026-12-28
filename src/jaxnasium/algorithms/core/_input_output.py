@@ -81,7 +81,7 @@ def _obs_space_to_input_shape(space: SpaceLike) -> int | tuple[int, ...]:
     if space.shape == ():
         return 1
     if len(space.shape) == 1:
-        return space.shape[0]
+        return int(space.shape[0])
     return space.shape
 
 
