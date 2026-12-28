@@ -25,7 +25,8 @@ The end-to-end multi-agent paths (init_agent / get_action on multi-agent proxy e
 
 SMALL_DQN = {
     "total_timesteps": 64,
-    "update_every": 16,
+    "rollout_length": 4,
+    "utd_ratio": 0.5,
     "num_envs": 4,
     "batch_size": 16,
     "replay_buffer_size": 64,

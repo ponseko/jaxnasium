@@ -220,11 +220,6 @@ class AlgorithmEvaluation:
         if self.evaluate_interval is not None:
             from jaxnasium.algorithms.core import Callback
 
-            if algorithm.log_function is None:
-                raise ValueError(
-                    "`evaluate_interval` needs callbacks, which `log_function=None` "
-                    "disables (use `callbacks=()` instead)."
-                )
             evaluate = partial(self._evaluate_interval, config, interval_evaluations)
             callback = Callback(evaluate, self.evaluate_interval)
             algorithm = replace(algorithm, callbacks=(*algorithm.callbacks, callback))
@@ -286,15 +281,11 @@ class AlgorithmEvaluation:
                     ]
                 else:
                     agents = [agent]
-                agents = tuple(
-                    a.with_hyperparams(callbacks=config.algorithm.callbacks)  # type: ignore
-                    for a in agents
-                )
             interval_results = None
             if self.evaluate_interval is not None:
                 jax.effects_barrier()  # every interval evaluation has been collected
                 interval_results = self._interval_results(config, interval_evaluations)
-            self._save(config, result, durations, agents, interval_results)
+            self._save(config, result, durations, tuple(agents), interval_results)
         return result
 
     def _evaluate_interval(

@@ -5,7 +5,6 @@ from typing import Any
 import jax
 import numpy as np
 from jaxtyping import PRNGKeyArray
-from scipy.stats import qmc
 
 from ._sweep import Sweep
 
@@ -153,6 +152,8 @@ class RandomSearch:
 class SobolSearch:
     """Quasi-random draws that cover the parameter space more evenly than RandomSearch.
 
+    Requires `scipy`.
+
     Pass as a stage to [`Sweep`][jaxnasium.eval.Sweep], alone or
     chained with other searches. For only performing this Sobol search,
     `SobolSearch(...).sweep(fn, ...)` is a shorthand for `Sweep(fn, self, ...)`.
@@ -202,6 +203,11 @@ class SobolSearch:
 
     def configs(self) -> list[dict[str, Any]]:
         """`num_samples` configurations spread evenly over the parameter space."""
+        try:
+            from scipy.stats import qmc  # optional dependency, lazy load.
+        except ImportError as e:
+            raise ImportError(f"{e} \nPlease install scipy for SobolSearch.") from e
+
         # We accept a JAX key, but need to convert it to a regular key
         seed = jax.random.key_data(_as_key(self.seed))  # new random.key() api
         sampler = qmc.Sobol(

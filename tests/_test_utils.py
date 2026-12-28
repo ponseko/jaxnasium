@@ -114,7 +114,7 @@ def _has_continuous_action_space(env: jym.Environment) -> bool:
 def get_valid_test_algs(env: jym.Environment) -> list[type[RLAlgorithm]]:
     algs = [
         partial[PPO](PPO, **AGENT_MIN_CONFIG),
-        partial[SAC](SAC, **AGENT_MIN_CONFIG, critics_num_updates=1),
+        partial[SAC](SAC, **AGENT_MIN_CONFIG, rollout_length=128, utd_ratio=1 / 128),
     ]
     if all(isinstance(s, jym.Box) for s in jax.tree.leaves(env.action_space)):
         algs.append(partial[TD3](TD3, **AGENT_MIN_CONFIG))
@@ -124,7 +124,12 @@ def get_valid_test_algs(env: jym.Environment) -> list[type[RLAlgorithm]]:
         }
         algs.extend(
             [
-                partial[DQN](DQN, **NO_ACTOR_AGENT_MIN_CONFIG, num_updates=1),
+                partial[DQN](
+                    DQN,
+                    **NO_ACTOR_AGENT_MIN_CONFIG,
+                    rollout_length=256,
+                    utd_ratio=1 / 256,
+                ),
                 partial[PQN](PQN, **NO_ACTOR_AGENT_MIN_CONFIG),
             ]
         )
