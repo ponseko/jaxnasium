@@ -27,7 +27,7 @@ LEARN_CONFIG_CONTINUOUS: dict[type, dict] = {
         "policy_delay": 8,
         "batch_size": 256,
     },
-    TD3: {"total_timesteps": 100_000, "utd_ratio": 1 / 16, "batch_size": 256},
+    TD3: {"total_timesteps": 100_000},
 }
 
 # Optional wrappers applied before environment use.
