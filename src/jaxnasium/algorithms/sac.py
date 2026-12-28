@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import InitVar
 from functools import partial
 from typing import Any
 
@@ -63,16 +64,15 @@ class SAC(RLAlgorithm["SACAgent"]):
     optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
         static=True, default=partial(optax.adam, eps=1e-5)
     )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
-    update_every: int = eqx.field(static=True, default=128)
+    rollout_length: int = eqx.field(static=True, default=16)
+    utd_ratio: float = eqx.field(static=True, default=1 / 8)  # updates per env step
+    policy_delay: int = eqx.field(static=True, default=16)
+    """ Critic updates per actor (and alpha) update. """
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
-    warmup_steps: int = eqx.field(static=True, default=10_000)
-    """ Warmup for the normalizer and the replay buffer. """
+    warmup_steps: int = eqx.field(static=True, default=10_000)  # normalizer & buffer
     tau: float = 0.005
     total_timesteps: int = eqx.field(static=True, default=int(5e5))
     num_envs: int = eqx.field(static=True, default=8)
-
-    critics_num_updates: int = eqx.field(static=True, default=16)
-    actor_num_updates: int = eqx.field(static=True, default=1)  # also for Alpha
     batch_size: int = eqx.field(static=True, default=512)
 
     normalize_observations: bool = eqx.field(static=True, default=True)
@@ -83,17 +83,23 @@ class SAC(RLAlgorithm["SACAgent"]):
         static=True, kw_only=True, default_factory=lambda: SACAgent
     )
 
+    # Deprecated
+    update_every: InitVar[int | None] = None
+    critics_num_updates: InitVar[int | None] = None
+    actor_num_updates: InitVar[int | None] = None
+
     @property
     def target_entropy_scale_schedule(self):
         start, end = self.target_entropy_scale_start, self.target_entropy_scale_end
         end = start if end is None else end
-        return optax.linear_schedule(start, end, self.num_training_updates_actor)
+        steps = self.num_iterations * self.num_actor_updates
+        return optax.linear_schedule(start, end, steps)
 
     @property
     def actor_optimizer(self):  # also for alpha
         start, end = self.learning_rate_actor_start, self.learning_rate_actor_end
         end = start if end is None else end
-        steps = self.num_training_updates_actor
+        steps = self.num_iterations * self.num_actor_updates
         learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
@@ -104,7 +110,7 @@ class SAC(RLAlgorithm["SACAgent"]):
     def critics_optimizer(self):
         start, end = self.learning_rate_critics_start, self.learning_rate_critics_end
         end = start if end is None else end
-        steps = self.num_training_updates_critics
+        steps = self.num_iterations * self.num_critic_updates
         learning_rate = optax.linear_schedule(start, end, steps)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
@@ -116,20 +122,14 @@ class SAC(RLAlgorithm["SACAgent"]):
         return int(self.total_timesteps // self.rollout_length // self.num_envs)
 
     @property
-    def rollout_length(self):
-        if self.update_every < self.num_envs:
-            raise ValueError(
-                f"`update_every` ({self.update_every}) must be >= `num_envs` ({self.num_envs}) "
-            )
-        return int(self.update_every // self.num_envs)
+    def num_critic_updates(self):
+        """Critic updates per training iteration."""
+        return max(1, round(self.utd_ratio * self.rollout_length * self.num_envs))
 
     @property
-    def num_training_updates_actor(self):
-        return self.num_iterations * self.actor_num_updates
-
-    @property
-    def num_training_updates_critics(self):
-        return self.num_iterations * self.critics_num_updates
+    def num_actor_updates(self):
+        """Actor (and alpha) updates per training iteration."""
+        return max(1, self.num_critic_updates // self.policy_delay)
 
     @eqx.filter_jit
     def train(
@@ -224,24 +224,27 @@ class SAC(RLAlgorithm["SACAgent"]):
 
         return jax.lax.scan(env_step, rollout_state, None, self.rollout_length)
 
-    def _update_agent(
-        self, key: PRNGKeyArray, agent: SACAgent, buffer: TransitionBuffer
-    ) -> SACAgent:
+    def _update_agent(self, key, agent: SACAgent, buffer: TransitionBuffer) -> SACAgent:
+        def sample_batch(key):
+            return buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
+
         def critics_step(agent, key):
-            key, update_key = jax.random.split(key)
-            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
-            return agent.update_critics_params(update_key, batch), None
+            s_key, u_key = jax.random.split(key)
+            return agent.update_critics_params(u_key, sample_batch(s_key)), None
 
-        def actor_step(agent, key):
-            key, update_key = jax.random.split(key)
-            batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
-            return agent.update_actor_and_alpha(update_key, batch), None
+        def actor_alpha_step(agent, key):
+            s_key, u_key = jax.random.split(key)
+            return agent.update_actor_and_alpha(u_key, sample_batch(s_key)), None
 
-        critics_key, actor_key = jax.random.split(key)
-        critics_keys = jax.random.split(critics_key, self.critics_num_updates)
-        agent, _ = jym.filter_scan(critics_step, agent, critics_keys)
-        actor_keys = jax.random.split(actor_key, self.actor_num_updates)
-        agent, _ = jym.filter_scan(actor_step, agent, actor_keys)
+        def update_step(agent, key):  # policy_delay critic updates + one actor update
+            num_critic_steps = self.num_critic_updates // self.num_actor_updates
+            keys = jax.random.split(key, num_critic_steps + 1)
+            agent, _ = jym.filter_scan(critics_step, agent, keys[:num_critic_steps])
+            agent, _ = actor_alpha_step(agent, keys[-1])
+            return agent, None
+
+        update_keys = jax.random.split(key, self.num_actor_updates)
+        agent, _ = jym.filter_scan(update_step, agent, update_keys)
         return agent
 
 

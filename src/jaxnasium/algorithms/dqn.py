@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import InitVar
 from functools import partial
 from typing import Any
 
@@ -45,8 +46,8 @@ class DQN(RLAlgorithm["DQNAgent"]):
     optimizer_fn: Callable[..., optax.GradientTransformation] = eqx.field(
         static=True, default=partial(optax.adam, eps=1e-5)
     )  # Optax optimizer, called as `optimizer_fn(learning_rate=schedule)` after gradient clipping
-    update_every: int = eqx.field(static=True, default=256)
-    num_updates: int = eqx.field(static=True, default=8)
+    rollout_length: int = eqx.field(static=True, default=32)
+    utd_ratio: float = eqx.field(static=True, default=0.03125)  # updates per env step
     replay_buffer_size: int = eqx.field(static=True, default=50_000)
     batch_size: int = eqx.field(static=True, default=256)
     warmup_steps: int = eqx.field(static=True, default=5_000)
@@ -63,18 +64,24 @@ class DQN(RLAlgorithm["DQNAgent"]):
         static=True, kw_only=True, default_factory=lambda: DQNAgent
     )
 
+    # Deprecated
+    update_every: InitVar[int | None] = None
+    num_updates: InitVar[int | None] = None
+
     @property
     def epsilon_schedule(self):
         """Annealed over `exploration_fraction` of the gradient-step budget."""
         end = self.epsilon_start if self.epsilon_end is None else self.epsilon_end
-        steps = max(1, int(self.exploration_fraction * self.num_training_updates))
+        total_training_updates = self.num_iterations * self.num_critic_updates
+        steps = max(1, int(self.exploration_fraction * total_training_updates))
         return optax.linear_schedule(self.epsilon_start, end, steps)
 
     @property
     def optimizer(self):
         start, end = self.learning_rate_start, self.learning_rate_end
         end = start if end is None else end
-        learning_rate = optax.linear_schedule(start, end, self.num_training_updates)
+        total_training_updates = self.num_iterations * self.num_critic_updates
+        learning_rate = optax.linear_schedule(start, end, total_training_updates)
         return optax.chain(
             optax.clip_by_global_norm(self.max_grad_norm),
             self.optimizer_fn(learning_rate=learning_rate),
@@ -85,16 +92,9 @@ class DQN(RLAlgorithm["DQNAgent"]):
         return int(self.total_timesteps // self.rollout_length // self.num_envs)
 
     @property
-    def rollout_length(self):
-        if self.update_every < self.num_envs:
-            raise ValueError(
-                f"`update_every` ({self.update_every}) must be >= `num_envs` ({self.num_envs})"
-            )
-        return int(self.update_every // self.num_envs)
-
-    @property
-    def num_training_updates(self):
-        return self.num_iterations * self.num_updates
+    def num_critic_updates(self):
+        """Gradient updates per training iteration."""
+        return max(1, round(self.utd_ratio * self.rollout_length * self.num_envs))
 
     @eqx.filter_jit
     def train(
@@ -193,13 +193,13 @@ class DQN(RLAlgorithm["DQNAgent"]):
     def _update_agent(
         self, key: PRNGKeyArray, agent: DQNAgent, buffer: TransitionBuffer
     ) -> DQNAgent:
-        """`num_updates` gradient steps, each on its own freshly sampled batch."""
+        """gradient steps, each on its own freshly sampled batch."""
 
         def update_step(agent, key):
             batch = buffer.sample(key, with_next_obs=True).normalize(agent.normalizer)
             return agent.update_params(batch), None
 
-        keys = jax.random.split(key, self.num_updates)
+        keys = jax.random.split(key, self.num_critic_updates)
         agent, _ = jym.filter_scan(update_step, agent, keys)
         return agent
 

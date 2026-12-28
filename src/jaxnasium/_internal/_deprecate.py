@@ -27,9 +27,19 @@ def convert_deprecated(trainer: RLAlgorithm, *init_vars: Any) -> None:
     ]
     old = dict(zip(init_var_names, init_vars))
     _convert_logging(trainer, old.pop("log_function"), old.pop("log_interval"))
+    old = {k: v for k, v in old.items() if v is not None}
 
     # Checked by name
     class_names = {cls.__name__ for cls in type(trainer).__mro__}
+    if "SAC" in class_names:
+        old_defaults = {
+            "update_every": 128,
+            "critics_num_updates": 16,
+            "actor_num_updates": 1,
+        }
+        _convert_updates(trainer, old, old_defaults)
+    if "DQN" in class_names:
+        _convert_updates(trainer, old, {"update_every": 256, "num_updates": 8})
     if class_names & {"PPO", "PQN", "DQN", "SAC"}:  # others may use their own networks
         _convert_network_kwargs(trainer, "actor_kwargs", class_names)
         _convert_network_kwargs(trainer, "critic_kwargs", class_names)
@@ -50,6 +60,30 @@ def _convert_logging(trainer, log_function, log_interval):
         _warn("`log_function` and `log_interval` are deprecated, use `callbacks`.")
         log_callback = _legacy_callback(log_function, log_interval)
         trainer.callbacks = (*log_callback, *trainer.callbacks)
+
+
+def _convert_updates(trainer, old, old_defaults):
+    if not old.keys() & old_defaults.keys():
+        return
+    new_names = ("rollout_length", "utd_ratio", "policy_delay")[: len(old_defaults)]
+    _warn(f"{list(old_defaults)} are deprecated, use {list(new_names)} instead.")
+
+    current = [trainer.rollout_length * trainer.num_envs, trainer.num_critic_updates]
+    if "policy_delay" in new_names:
+        current.append(trainer.num_actor_updates)
+    values = []
+    for (name, default), new_name, value in zip(
+        old_defaults.items(), new_names, current
+    ):
+        # Not passed: keep an earlier change (e.g. with `replace`), else use the old default
+        changed = getattr(trainer, new_name) != getattr(type(trainer), new_name)
+        values.append(old.get(name, value if changed else default))
+
+    env_steps, critic_updates, *actor_updates = values
+    trainer.rollout_length = max(1, env_steps // trainer.num_envs)
+    trainer.utd_ratio = critic_updates / (trainer.rollout_length * trainer.num_envs)
+    if actor_updates:
+        trainer.policy_delay = max(1, critic_updates // actor_updates[0])
 
 
 def _convert_network_kwargs(trainer, field, class_names):
