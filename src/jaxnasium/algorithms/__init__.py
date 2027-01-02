@@ -13,6 +13,7 @@ try:
     from .ppo import PPO as PPO
     from .pqn import PQN as PQN
     from .sac import SAC as SAC
+    from .td3 import TD3 as TD3
 
 except ImportError:
     raise ImportError(

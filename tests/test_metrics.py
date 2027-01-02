@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import scipy.stats
 
 from jaxnasium.eval import iqm, optimality_gap, probability_of_improvement
 
@@ -20,6 +21,17 @@ class TestIQM:
 
     def test_constant_scores(self):
         assert iqm(np.full((3, 4, 5), 2.5)) == pytest.approx(2.5)
+
+    def test_nan_propagates(self):
+        # A diverged run should not be silently trimmed away.
+        assert np.isnan(iqm([1, 2, 3, 4, 5, 6, 7, np.nan]))
+
+    def test_matches_scipy(self):
+        rng = np.random.default_rng(0)
+        for size in range(1, 50):
+            scores = rng.normal(size=size)
+            expected = scipy.stats.trim_mean(scores, 0.25, axis=None)  # type: ignore
+            assert iqm(scores) == pytest.approx(expected)
 
 
 class TestOptimalityGap:
@@ -69,3 +81,27 @@ class TestProbabilityOfImprovement:
         flat = probability_of_improvement(x, y)
         reshaped = probability_of_improvement(x.reshape(3, 4), y.reshape(4, 3))
         assert reshaped == pytest.approx(flat)
+
+    def test_nan_propagates(self):
+        assert np.isnan(probability_of_improvement([1.0, np.nan], [0.0, 2.0]))
+        assert np.isnan(probability_of_improvement([0.0, 2.0], [1.0, np.nan]))
+
+    def test_infinite_scores(self):
+        # inf ties with inf (0.5) and beats -inf (1); 0 only beats -inf (1).
+        x, y = [np.inf, 0.0], [np.inf, -np.inf]
+        assert probability_of_improvement(x, y) == pytest.approx(2.5 / 4)
+
+    def test_matches_scipy(self):
+        rng = np.random.default_rng(0)
+        for size in range(1, 50):
+            # Rounded, so that there are ties.
+            x = rng.normal(size=size).round(1)
+            y = rng.normal(size=(3, 5)).round(1)
+            u = scipy.stats.mannwhitneyu(
+                x,
+                y,
+                alternative="greater",
+                axis=None,  # type: ignore
+            ).statistic  # type: ignore
+            expected = u / (x.size * y.size)
+            assert probability_of_improvement(x, y) == pytest.approx(expected)

@@ -57,6 +57,7 @@ dev = [
     "ruff>=0.11.0",
     "pre-commit>=4.2.0",
     "tqdm>=4.67.1",
+    "scipy>=1.15",
     "distrax>=0.1.7",
     "optax>=0.2.4",
     "mkdocs-material>=9.6.13",

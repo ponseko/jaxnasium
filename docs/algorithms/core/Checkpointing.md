@@ -11,6 +11,9 @@ agent = RLAgent.load("ppo_cartpole.eqx")
 agent, metrics = agent.train(key, env)
 ```
 
+The trainer's `callbacks` (including the default logging) are not saved, as these are often not
+importable. Pass them again to use them: `agent.train(key, env, callbacks=(...,))`.
+
 Agents are saved with [`jaxon`](https://github.com/42Ar/jaxon). Alternatively, they are
 plain Equinox modules and can be serialized
 [like any other](https://docs.kidger.site/equinox/examples/serialisation/).
@@ -34,8 +37,6 @@ def save_checkpoint(key, runner_state, metrics, iteration, num_iterations):
 
     def save(arrays, iteration):
         agent = eqx.combine(arrays, static)
-        # removing callbacks since they may not be loadable elsewhere
-        agent = agent.with_hyperparams(callbacks=())
         agent.save(f"ppo_{int(iteration)}.jaxon")
 
     jax.debug.callback(save, arrays, iteration)

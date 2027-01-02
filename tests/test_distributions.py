@@ -283,7 +283,7 @@ def test_epsilon_greedy_joint_only_for_composite_spaces():
     assert jnp.allclose(dist.probs, expected)
     multi = EpsilonGreedy(jnp.zeros((2, 3)), epsilon=0.3)
     assert isinstance(multi, distrax.Independent) and multi.event_shape == (2,)
-    assert isinstance(EpsilonGreedy({"a": _PREFS}), distrax.Joint)
+    assert isinstance(EpsilonGreedy({"a": _PREFS}, epsilon=0.0), distrax.Joint)
 
 
 def test_make_independent_0d_passthrough():
