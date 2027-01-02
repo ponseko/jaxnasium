@@ -49,15 +49,13 @@ class OctaxWrapper(Wrapper):
 
     @property
     def observation_space(self) -> Space:
-        display = self._env.cached_reset_state.display  # (width, height)
-        shape = (*reversed(display.shape), self._env.frame_skip)
-        with jax.ensure_compile_time_eval():
-            return Box(
-                low=np.zeros(shape, dtype=display.dtype),
-                high=np.ones(shape, dtype=display.dtype),
-                shape=shape,
-                dtype=display.dtype,
-            )
+        obs, _ = jax.eval_shape(self.reset, jax.random.key(0))
+        return Box(
+            low=np.zeros(obs.shape, dtype=obs.dtype),
+            high=np.ones(obs.shape, dtype=obs.dtype),
+            shape=obs.shape,
+            dtype=obs.dtype,
+        )
 
     @property
     def action_space(self) -> Discrete:
