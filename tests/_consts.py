@@ -11,12 +11,7 @@ LEARN_CONFIG_DISCRETE: dict[type, dict] = {
     PPO: {"total_timesteps": 100_000},
     PQN: {"total_timesteps": 100_000},
     DQN: {"total_timesteps": 100_000},
-    SAC: {
-        "total_timesteps": 100_000,
-        "utd_ratio": 1 / 16,
-        "policy_delay": 8,
-        "batch_size": 256,
-    },
+    SAC: {"total_timesteps": 100_000, "batch_size": 128},
 }
 
 LEARN_CONFIG_CONTINUOUS: dict[type, dict] = {
